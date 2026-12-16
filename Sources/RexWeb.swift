@@ -306,6 +306,7 @@ final class Panel: NSObject, NSTextFieldDelegate {
   func addTab(_ url: String, select: Bool) -> Tab {
     let t = Tab(id: "\(id).\(nextTab)", panel: self)
     nextTab += 1
+    lastActive = Date()
     let at = active.flatMap { a in tabs.firstIndex { $0 === a } }.map { $0 + 1 } ?? tabs.count
     tabs.insert(t, at: at)
     content.addSubview(t.web, positioned: .below, relativeTo: active?.web)

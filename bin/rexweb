@@ -321,7 +321,10 @@ Commands:
 Usage:
   rexweb links on|off|status
 
-Set "links": "tab" in ~/.rexweb/config.json to open them in a new tab instead, and "fallback_browser" to a bundle ID, such as
+With "open": "tab" in ~/.rexweb/config.json, a link opens as a tab in the
+browser pane that the clicked Rex session used last, and a new pane opens only
+when the session has none. Set "links": "tab" to put such a new pane in a new
+Rex tab rather than a split, and "fallback_browser" to a bundle ID, such as
 "com.apple.Safari", to choose where other links go.
 EOF
     ;;
