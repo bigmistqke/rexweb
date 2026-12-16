@@ -616,6 +616,8 @@ final class TabStrip: NSView {
 
   override var isFlipped: Bool { true }
 
+  override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+
   override func draw(_ dirtyRect: NSRect) {
     NSColor.underPageBackgroundColor.setFill()
     bounds.fill()
@@ -668,6 +670,7 @@ final class TabItem: NSView {
     addTrackingArea(area!)
   }
 
+  override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
   override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
   override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
 
@@ -706,6 +709,7 @@ final class TabItem: NSView {
                              withAttributes: attrs)
     if showClose, let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab") {
       let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+        .applying(.init(paletteColors: [on ? .labelColor : .secondaryLabelColor]))
       img.withSymbolConfiguration(cfg)?.draw(in: closeRect.insetBy(dx: 2.5, dy: 2.5))
     }
   }
