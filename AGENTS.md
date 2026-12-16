@@ -78,12 +78,14 @@ with Chrome and run `rexweb cookies import --domain ...`.
 ## When something breaks
 
 1. Run `rexweb doctor` and fix what it reports.
-2. Restart RexWeb: `pkill -x RexWeb`. Panes come back within 2 seconds.
-3. Read what the pane itself says: `rex capture -b "$id"`. It prints the URL,
+2. One tab hangs or stays blank: `rexweb restart -b "$id"` gives it a new web
+   process at the same page. It keeps its ID; the other tabs are left alone.
+3. Restart RexWeb: `pkill -x RexWeb`. Panes come back within 2 seconds.
+4. Read what the pane itself says: `rex capture -b "$id"`. It prints the URL,
    or why it can't reach RexWeb.
-4. If the Rex server restarted, old browser panes are now plain shells.
+5. If the Rex server restarted, old browser panes are now plain shells.
    Close them and open new ones.
-5. Reinstall: `~/src/rexweb/install.sh`.
+6. Reinstall: `~/src/rexweb/install.sh`.
 
 ## How it talks
 
