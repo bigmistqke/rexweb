@@ -229,6 +229,8 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var focusedInRex = false
   var pendingFocus = false
   var focusURLWhenShown = false
+  var cutouts: [CGRect] = []
+  var cutoutSize = CGSize.zero
 
   static let barHeight: CGFloat = 30
   static let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6F1C0D2A-9C3B-4E55-9B7A-5E3B0AEB0001")!)
@@ -304,6 +306,31 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     web.addObserver(self, forKeyPath: "canGoBack", options: .new, context: nil)
     web.addObserver(self, forKeyPath: "canGoForward", options: .new, context: nil)
     updateChrome()
+  }
+
+  /// Makes the parts of the panel under `holes` transparent, so the Rex windows there show
+  /// through and take the clicks. Both are in screen coordinates with the origin at top left.
+  func cutOut(_ holes: [CGRect], frame: CGRect) {
+    let local = holes.map { $0.intersection(frame) }.filter { !$0.isEmpty }
+      .map { CGRect(x: $0.minX - frame.minX, y: frame.maxY - $0.maxY, width: $0.width, height: $0.height) }
+    guard local != cutouts || frame.size != cutoutSize, let layer = window.contentView?.layer else { return }
+    cutouts = local
+    cutoutSize = frame.size
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    if local.isEmpty {
+      layer.mask = nil
+    } else {
+      let path = CGMutablePath()
+      path.addRect(CGRect(origin: .zero, size: frame.size))
+      local.forEach { path.addRect($0) }
+      let mask = CAShapeLayer()
+      mask.frame = CGRect(origin: .zero, size: frame.size)
+      mask.path = path
+      mask.fillRule = .evenOdd
+      layer.mask = mask
+    }
+    CATransaction.commit()
   }
 
   func layout() {
@@ -692,9 +719,11 @@ final class Tracker {
     return out
   }
 
-  static func rexWindows() -> (rex: [RexWindow], order: [Int]) {
+  /// Rex's layer-0 windows, front to back: `rex` holds its main windows, `popovers` the rest
+  /// (session switcher, activity list, find bar, ...). `order` is every on-screen window number.
+  static func rexWindows() -> (rex: [RexWindow], popovers: [RexWindow], order: [Int]) {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    var rex: [RexWindow] = []
+    var all: [RexWindow] = []
     var order: [Int] = []
     for w in list {
       guard let n = w[kCGWindowNumber as String] as? Int else { continue }
@@ -703,16 +732,18 @@ final class Tracker {
       let layer = w[kCGWindowLayer as String] as? Int ?? 0
       guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
       guard let bd = w[kCGWindowBounds as String] as? NSDictionary,
-            let r = CGRect(dictionaryRepresentation: bd), r.width > 200, r.height > 200 else { continue }
-      rex.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
+            let r = CGRect(dictionaryRepresentation: bd) else { continue }
+      all.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
     }
     // Rex's popovers, such as the session switcher, are unnamed windows over a Rex window.
     // Leave them out, or a pane's panel gets fitted into one.
-    let named = rex.contains { !$0.name.isEmpty }
-    rex = rex.enumerated().filter { i, w in
-      w.name.isEmpty ? !named && !rex[(i + 1)...].contains { $0.bounds.contains(w.bounds) } : true
+    let big = all.filter { $0.bounds.width > 200 && $0.bounds.height > 200 }
+    let named = big.contains { !$0.name.isEmpty }
+    let rex = big.enumerated().filter { i, w in
+      w.name.isEmpty ? !named && !big[(i + 1)...].contains { $0.bounds.contains(w.bounds) } : true
     }.map(\.element)
-    return (rex, order)
+    let main = Set(rex.map(\.number))
+    return (rex, all.filter { !main.contains($0.number) }, order)
   }
 
   static func placement(of id: String, in view: [String: Any]) -> (rect: CGRect, floating: Bool)? {
@@ -761,7 +792,8 @@ final class Tracker {
   func tick() {
     let panels = App.shared.panels.values
     if panels.isEmpty { return }
-    let (rexWins, order) = Tracker.rexWindows()
+    let (rexWins, popovers, order) = Tracker.rexWindows()
+    let popoverNumbers = Set(popovers.map(\.number))
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
 
@@ -791,9 +823,13 @@ final class Tracker {
       let ours = Set(App.shared.panels.values.map { $0.window.windowNumber })
       var stacked = false
       if let iMine, let iRex, iMine < iRex {
-        stacked = order[(iMine + 1)..<iRex].allSatisfy { ours.contains($0) }
+        stacked = order[(iMine + 1)..<iRex].allSatisfy { ours.contains($0) || popoverNumbers.contains($0) }
       }
       if !p.visible || !stacked { p.window.order(.above, relativeTo: rw.number) }
+      // Rex's popovers are child windows of its main window. macOS orders a parent and its
+      // children as one group, so the panel lands above them, not between. Cut them out instead.
+      let above = iRex.map { Set(order[..<$0]) } ?? []
+      p.cutOut(popovers.filter { above.contains($0.number) }.map(\.bounds), frame: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0))
       p.visible = true
       if p.pendingFocus {
         p.pendingFocus = false
