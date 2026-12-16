@@ -706,6 +706,12 @@ final class Tracker {
             let r = CGRect(dictionaryRepresentation: bd), r.width > 200, r.height > 200 else { continue }
       rex.append(RexWindow(number: n, name: w[kCGWindowName as String] as? String ?? "", bounds: r))
     }
+    // Rex's popovers, such as the session switcher, are unnamed windows over a Rex window.
+    // Leave them out, or a pane's panel gets fitted into one.
+    let named = rex.contains { !$0.name.isEmpty }
+    rex = rex.enumerated().filter { i, w in
+      w.name.isEmpty ? !named && !rex[(i + 1)...].contains { $0.bounds.contains(w.bounds) } : true
+    }.map(\.element)
     return (rex, order)
   }
 
