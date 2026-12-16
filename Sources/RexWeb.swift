@@ -1357,6 +1357,43 @@ enum Links {
     return "com.apple.Safari"
   }
 
+  /// Whether a link came from Rex: the sender, or the process that started it, is Rex or runs from
+  /// inside a Rex app bundle. A shell's `open` in a Rex pane is two steps away, so it doesn't count.
+  /// Also returns the two processes, for the links log.
+  static func fromRex(_ pid: pid_t) -> (Bool, String) {
+    var names: [String] = []
+    var p = pid
+    for _ in 0..<2 where p > 1 {
+      let bundle = NSRunningApplication(processIdentifier: p)?.bundleIdentifier ?? ""
+      var buf = [CChar](repeating: 0, count: 4096)
+      let path = proc_pidpath(p, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
+      names.append("\(p):\(bundle.isEmpty ? (path as NSString).lastPathComponent : bundle)")
+      if bundle.hasPrefix("com.superlogical.rex") || path.range(of: #"/Rex( Beta)?\.app/"#, options: .regularExpression) != nil {
+        return (true, names.joined(separator: "<"))
+      }
+      p = parent(of: p)
+    }
+    return (false, names.isEmpty ? "pid \(pid)" : names.joined(separator: "<"))
+  }
+
+  static func parent(of pid: pid_t) -> pid_t {
+    var info = kinfo_proc()
+    var size = MemoryLayout<kinfo_proc>.size
+    var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+    guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return 0 }
+    return info.kp_eproc.e_ppid
+  }
+
+  static let logFile = Config.dir.appendingPathComponent("links.log")
+
+  /// Appends one line to ~/.rexweb/links.log, which keeps its last 200 lines.
+  static func record(_ line: String) {
+    log("link: \(line)")
+    let stamp = ISO8601DateFormatter().string(from: Date())
+    let old = (try? String(contentsOf: logFile, encoding: .utf8))?.split(separator: "\n").suffix(199).joined(separator: "\n") ?? ""
+    try? ((old.isEmpty ? "" : old + "\n") + "\(stamp) \(line)\n").write(to: logFile, atomically: true, encoding: .utf8)
+  }
+
   static func forward(_ url: URL) {
     guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: fallbackID)
             ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") else {
@@ -1435,9 +1472,9 @@ final class App: NSObject, NSApplicationDelegate {
   @objc func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
     guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: raw) else { return }
     let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
-    let sender = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
-    log("link from \(sender.isEmpty ? "pid \(pid)" : sender)")
-    if sender.hasPrefix("com.superlogical.rex") { Links.openInRex(url) } else { Links.forward(url) }
+    let (fromRex, chain) = Links.fromRex(pid)
+    Links.record("\(fromRex ? "rex" : "other") \(chain) \(url.host ?? url.scheme ?? "")")
+    if fromRex { Links.openInRex(url) } else { Links.forward(url) }
   }
 
   func application(_ sender: NSApplication, open urls: [URL]) {
