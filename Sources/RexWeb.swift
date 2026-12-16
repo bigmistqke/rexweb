@@ -302,10 +302,12 @@ final class Panel: NSObject, NSTextFieldDelegate {
   }
 
   /// Adds a tab after the active one; `select` brings it to the front.
+  /// `number` restores a saved tab under its old ID; a new tab takes the next free one.
   @discardableResult
-  func addTab(_ url: String, select: Bool) -> Tab {
-    let t = Tab(id: "\(id).\(nextTab)", panel: self)
-    nextTab += 1
+  func addTab(_ url: String, select: Bool, number: Int? = nil) -> Tab {
+    let n = number ?? nextTab
+    nextTab = max(nextTab, n + 1)
+    let t = Tab(id: "\(id).\(n)", panel: self)
     lastActive = Date()
     let at = active.flatMap { a in tabs.firstIndex { $0 === a } }.map { $0 + 1 } ?? tabs.count
     tabs.insert(t, at: at)
@@ -759,17 +761,20 @@ enum TabStore {
   static func save(_ p: Panel) {
     guard !p.tabs.isEmpty else { return }
     let urls = p.tabs.map { $0.web.url?.absoluteString ?? $0.requested?.absoluteString ?? "" }
+    let numbers = p.tabs.map { Int($0.id.split(separator: ".").last ?? "") ?? 0 }
     let active = p.tabs.firstIndex { $0 === p.active } ?? 0
-    guard let data = try? JSONSerialization.data(withJSONObject: ["urls": urls, "active": active]) else { return }
+    guard let data = try? JSONSerialization.data(withJSONObject: ["urls": urls, "numbers": numbers, "active": active]) else { return }
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     try? data.write(to: file(p.id), options: .atomic)
   }
 
-  static func load(_ block: String) -> (urls: [String], active: Int)? {
+  static func load(_ block: String) -> (urls: [String], numbers: [Int?], active: Int)? {
     guard let data = try? Data(contentsOf: file(block)),
           let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
           let urls = o["urls"] as? [String], !urls.isEmpty else { return nil }
-    return (urls, o["active"] as? Int ?? 0)
+    let saved = o["numbers"] as? [Int] ?? []
+    let numbers = urls.indices.map { i in i < saved.count && saved[i] > 0 ? saved[i] : nil }
+    return (urls, numbers, o["active"] as? Int ?? 0)
   }
 
   static func remove(_ block: String) { try? FileManager.default.removeItem(at: file(block)) }
@@ -1635,7 +1640,7 @@ final class App: NSObject, NSApplicationDelegate {
       tracker.refresh(session)
       let url = input["url"] as? String ?? ""
       if let saved = TabStore.load(id) {
-        saved.urls.forEach { p.addTab($0, select: false) }
+        for (url, n) in zip(saved.urls, saved.numbers) { p.addTab(url, select: false, number: n) }
         p.select(p.tabs[max(0, min(saved.active, p.tabs.count - 1))])
       } else {
         p.addTab(url, select: true)

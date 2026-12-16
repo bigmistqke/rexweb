@@ -120,13 +120,16 @@ Usage:
 EOF
     ;;
     ls|list) cat <<'EOF'
-List browser panes, most recently used first.
+List browser tabs, by pane, the pane used most recently first.
+
+● is the tab on screen, ◐ the tab in front of a pane that isn't on screen,
+○ a tab behind another.
 
 Usage:
   rexweb ls [flags]
 
 Options:
-      --json  output panes as JSON
+      --json  output tabs as JSON
 EOF
     ;;
     focus|close|back|forward|reload|info) cat <<EOF
@@ -394,7 +397,7 @@ target() { jq -nc --arg id "$block" '{id:$id}'; }
 
 need() { [ "$1" -ge 2 ] || die "flag needs an argument: $2"; }
 
-pane_line() { jq -r '"\(.id | .[-6:])  \(if .visible then "●" else "○" end)  \((.title // "") | .[0:48])  \(.url | if length > 90 then .[0:89] + "…" else . end)"'; }
+pane_line() { jq -r '"\(.id | .[-6:])  \(if .visible then "●" elif .active then "◐" else "○" end)  \((.title // "") | .[0:48])  \(.url | if length > 90 then .[0:89] + "…" else . end)"'; }
 
 print_info() { if [ "$json" = 1 ]; then jq .; else pane_line; fi; }
 
