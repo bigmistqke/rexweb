@@ -67,7 +67,7 @@ Browser panes show only while their Rex window is open on screen. A browser
 pane behaves like any other Rex pane. You can split it, resize it,
 zoom it, move it to another tab, or close it. Its header shows the page title.
 
-`rexweb open` prints the block ID of the new pane. Then it waits for the page
+`rexweb open` prints the ID of the new tab. Then it waits for the page
 to load. If the page fails to load, it still prints the ID. It also writes
 `Error: ...` to stderr and exits 1. It warns you if Rex is not showing the
 pane. Use `--no-wait` to skip the wait.
@@ -79,13 +79,32 @@ pane. Use `--no-wait` to skip the wait.
 | `Shift-Cmd-R` | Reload without cache |
 | `Cmd-[` / `Cmd-]` | Back / forward |
 | `Cmd-+` / `Cmd--` / `Cmd-0` | Zoom |
-| `Cmd-W` | Close the pane |
+| `Cmd-T` | New tab |
+| `Cmd-W` | Close the tab, and the pane with its last tab |
+| `Ctrl-Tab` / `Shift-Ctrl-Tab`, `Shift-Cmd-]` / `Shift-Cmd-[` | Next / previous tab |
+| `Cmd-1` ... `Cmd-8`, `Cmd-9` | That tab, the last tab |
 | `Shift-Cmd-B` | Open another browser pane beside it |
-| `Cmd`-click a link | Open it in a new pane |
+| `Cmd`-click or middle-click a link | Open it in a new tab (`Shift` to show it) |
 | `Ctrl-Opt-Arrow` | Move to the Rex pane in that direction |
 | `` Ctrl-Opt-` `` | Back to Rex |
 
 Right-click and choose **Inspect Element** for Web Inspector.
+
+### Tabs
+
+A browser pane holds one or more tabs. With two or more, a row of tabs shows
+under the pane's header: each tab shows the page's icon and title. Click a tab
+to show it, drag it to reorder, and close it with its `×` or a middle-click.
+The pane's header shows the title of the tab in front.
+
+To open pages as tabs rather than panes, set `"open": "tab"` in
+`~/.rexweb/config.json`. `rexweb open` then adds a tab to the browser pane used
+last in the session, and opens a new pane only when the session has none. So do
+links you click in Rex, with `links` on. `rexweb open --pane` opens a new pane
+anyway, and `--into PANE` adds a tab to a given pane.
+
+RexWeb keeps each pane's tabs in `~/.rexweb/tabs/`, so a restart brings them
+all back.
 
 ### Open Rex's links in Rex
 
@@ -132,7 +151,9 @@ $ rexweb eval -b "$id" 'document.querySelector("#meta").textContent'
 | `screenshot [PATH]` | Save a PNG |
 | `back`, `forward`, `reload`, `info`, `ls`, `focus`, `close` | |
 
-Scripts and agents must keep the ID from `open` and pass it with `-b ID`.
+Scripts and agents must keep the ID from `open` and pass it with `-b ID`. A
+tab's ID is its pane's block ID, a dot, and a number; a pane's block ID means
+the tab in front.
 Without `-b`, a command acts on the most recently used pane. That pane can
 belong to someone else. `-b` also accepts an ID suffix or part of the page title. Most
 commands take `--json`. `rexweb COMMAND --help` shows the rest.
@@ -189,7 +210,8 @@ the pane headers. Floating panes and full screen work too.
 | Key | Meaning |
 | --- | --- |
 | `search_url` | Search address. Use `%s` for the query. |
-| `links` | `"split"` (default) or `"tab"`. |
+| `open` | `"pane"` (default) or `"tab"`: whether `rexweb open` makes a new pane or a tab in an open one. |
+| `links` | `"split"` (default) or `"tab"`: where a new pane for a clicked link goes, a split or a new Rex tab. |
 | `fallback_browser` | Bundle ID of the browser for other links, such as `com.apple.Safari`. |
 | `rex_bin` | Path of the `rex` command. `install.sh` sets it. |
 | `port` | Port of the local RexWeb server. |

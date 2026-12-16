@@ -54,7 +54,13 @@ rexweb close -b "$id"
   about a second for it, then exit 1.
 - `nav`, `back`, `forward`, `reload`, `click`, and `type` wait for any page
   load. `nav` and `wait` exit 1 if the page fails to load.
-- `info --json` prints `{id, session, url, title, loading, visible, error}`.
+- A pane holds tabs. `open` prints the new tab's ID (`BLOCK.N`); keep it.
+  With `"open": "tab"` in `~/.rexweb/config.json`, `open` adds a tab to the
+  pane used last instead of opening a pane. `--pane` opens a pane anyway.
+- `snapshot`, `eval`, `screenshot` and `wait` work on a tab that isn't in
+  front. `click`, `type` and `press` fail on one: `rexweb focus -b ID` first,
+  which changes what the person sees, so only when you must.
+- `info --json` prints `{id, pane, session, url, title, loading, active, visible, error}`.
   `visible` turns false for about half a second while Rex rearranges panes,
   so poll it rather than reading it once.
 - Errors go to stderr as `Error: ...`, with exit status 1.

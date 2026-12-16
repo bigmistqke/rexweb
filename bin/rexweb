@@ -16,10 +16,10 @@ Usage:
   rexweb [command] [flags]
 
 Panes:
-  open        Open a browser pane
-  ls, list    List browser panes
+  open        Open a page in a browser pane, or a tab in one
+  ls, list    List browser tabs
   focus       Give a browser pane the keyboard
-  close       Close a browser pane
+  close       Close a tab, or a pane with its last tab
 
 Browse:
   nav         Go to a URL and wait for it to load
@@ -49,9 +49,10 @@ Options:
   -h, --help     help for rexweb
   -v, --version  print the version
 
-Every command that acts on a pane takes -b BLOCK, a pane's ID, ID suffix, or
-title. Without it, rexweb uses the browser pane you used most recently. Scripts
-and agents should pass the ID that "rexweb open" prints.
+Every command that acts on a page takes -b ID: a tab's ID (BLOCK.N), a pane's
+block ID for the tab in front, an ID suffix, or part of a title. Without it,
+rexweb uses the tab in front of the pane you used most recently. Scripts and
+agents should pass the ID that "rexweb open" prints.
 
 Run "rexweb [command] --help" for more information about a command.
 EOF
@@ -60,14 +61,19 @@ EOF
 help_cmd() {
   case "$1" in
     open) cat <<'EOF'
-Open a browser pane beside a Rex pane.
+Open a page in a browser pane: a new pane beside a Rex pane, or a new tab in
+one that is open already.
 
 URL can be a full URL, a host such as example.com, a port such as 3000 for
 localhost:3000, or words to search for. Without URL, the pane opens with the
 address bar focused. By default the new pane goes to the right of the current
 pane and takes focus.
 
-open prints the new pane's block ID, then waits for the page to load. If the
+With "open": "tab" in ~/.rexweb/config.json, the page opens as a tab in the
+browser pane used last in the session, and a new pane opens only when the
+session has none. --pane and --into override that.
+
+open prints the new tab's ID (BLOCK.N), then waits for the page to load. If the
 page doesn't load, it still prints the ID, writes the error to stderr, and
 exits 1. It warns on stderr if Rex isn't showing the pane.
 
@@ -76,6 +82,7 @@ Examples:
   rexweb open https://developers.cloudflare.com --split=below --ratio 40
   rexweb open --tab github.com
   rexweb open docs.rs --focus=false
+  rexweb open --into 3f9a2c localhost:5173
 
 Usage:
   rexweb open [URL] [flags]
@@ -85,10 +92,12 @@ Options:
       --ratio PCT        give the new pane PCT percent of the split (default 50)
   -b, --block BLOCK      split beside BLOCK (defaults to REX_BLOCK, then the focused pane)
   -s, --session SESSION  open in SESSION (defaults to REX_SESSION)
-      --tab              open the pane in a new tab instead of a split
+      --tab              open the pane in a new Rex tab instead of a split
+      --pane             open a new pane, even with "open": "tab"
+      --into PANE        open as a tab in browser pane PANE (an ID, ID suffix, or title)
       --focus=BOOL       focus the new pane (default true)
       --no-wait          print the ID without waiting for the page to load
-      --json             output the result as JSON: {id, session, url, title, loading, visible, error}
+      --json             output the result as JSON: {id, pane, session, url, title, loading, active, visible, error}
 EOF
     ;;
     doctor) cat <<'EOF'
@@ -122,8 +131,8 @@ EOF
     ;;
     focus|close|back|forward|reload|info) cat <<EOF
 $(case "$1" in
-  focus) echo "Give a browser pane the keyboard, and show it if its tab isn't active." ;;
-  close) echo "Close a browser pane and the Rex pane that holds it." ;;
+  focus) echo "Bring a tab to the front of its pane, and give the pane the keyboard." ;;
+  close) echo "Close a tab, and with a pane's last tab the Rex pane that holds it." ;;
   back) echo "Go back in a browser pane's history and wait for the page to load." ;;
   forward) echo "Go forward in a browser pane's history and wait for the page to load." ;;
   reload) echo "Reload a browser pane's page and wait for it to load." ;;
@@ -441,6 +450,7 @@ case "$cmd" in
   open|new)
     cmd=open
     url="" split="right" ratio="" anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}" tab=0 focus=true wait=1
+    mode="$(jq -r '.open // "pane"' "$cfg" 2>/dev/null || echo pane)" into=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --split) need $# "$1"; split="$2"; shift 2 ;;
@@ -450,6 +460,9 @@ case "$cmd" in
         -b|--block) need $# "$1"; anchor="$2"; shift 2 ;;
         -s|--session) need $# "$1"; session="$2"; shift 2 ;;
         --tab) tab=1; shift ;;
+        --pane) mode=pane; shift ;;
+        --into) need $# "$1"; into="$2"; shift 2 ;;
+        --into=*) into="${1#*=}"; shift ;;
         --focus) if [ "${2:-}" = true ] || [ "${2:-}" = false ]; then focus="$2"; shift 2; else focus=true; shift; fi ;;
         --focus=*) focus="${1#*=}"; shift ;;
         --no-focus) focus=false; shift ;;
@@ -464,6 +477,20 @@ case "$cmd" in
     case "$focus" in true|false) ;; *) die "invalid --focus \"$focus\": use true or false" ;; esac
     if [ -n "$ratio" ]; then case "$ratio" in *[!0-9]*) die "invalid --ratio \"$ratio\": use a percent from 1 to 99" ;; esac; fi
     command -v rex >/dev/null 2>&1 || die "the rex command isn't on PATH. Install Rex, or run this from a Rex pane."
+    id=""
+    if [ -n "$into" ] || { [ "$mode" = tab ] && [ "$tab" = 0 ]; }; then
+      ensure_app
+      s="$session"
+      [ -n "$s" ] || [ -z "${REX_BLOCK:-}" ] || s="$(rex whoami --json 2>/dev/null | jq -r '.session_id // empty')"
+      out="$(curl -s -m 5 -w '\n%{http_code}' -X POST "http://127.0.0.1:$port/tab" -H 'content-type: application/json' \
+        -H "x-rexweb-token: $(token)" -d "$(jq -nc --arg id "$into" --arg s "$s" --arg u "$url" --argjson f "$focus" \
+        '{id:$id, session:$s, url:$u, focus:$f}')")" || out=$'{}\n000'
+      code="${out##*$'\n'}"; out="${out%$'\n'*}"
+      if [ "$code" = 200 ]; then id="$(jq -r .id <<<"$out")"
+      elif [ -n "$into" ] || [ "$code" != 404 ]; then die "$(jq -r '.error // "RexWeb didn'"'"'t answer"' <<<"$out" 2>/dev/null)"
+      fi
+    fi
+    if [ -z "$id" ]; then
     pb="$(pane_bin)"
     opts=(--shell=none --label browser --json --focus="$focus")
     [ -n "$session" ] && opts+=(-s "$session")
@@ -487,6 +514,9 @@ case "$cmd" in
       echo "$id"
       die "opened pane $id, but RexWeb didn't pick it up. Run \"rexweb doctor\"."
     fi
+    id="$(jq -r .id <<<"$info")"
+    fi
+    target_id="$(jq -nc --arg id "$id" '{id:$id}')"
     err=""
     if [ "$wait" = 1 ]; then
       out="$(curl -s -m 35 -w '\n%{http_code}' -X POST "http://127.0.0.1:$port/loaded" -H "x-rexweb-token: $(token)" \
@@ -497,10 +527,11 @@ case "$cmd" in
     for _ in $(seq 1 30); do
       info="$(raw /info "$target_id")"
       [ "$(jq -r .visible <<<"$info" 2>/dev/null)" = true ] && break
+      [ "$(jq -r .active <<<"$info" 2>/dev/null)" = false ] && break
       sleep 0.1
     done
     if [ "$json" = 1 ]; then jq . <<<"$info"; else echo "$id"; fi
-    if [ "$(jq -r .visible <<<"$info" 2>/dev/null)" != true ]; then
+    if [ "$(jq -r .active <<<"$info" 2>/dev/null)" != false ] && [ "$(jq -r .visible <<<"$info" 2>/dev/null)" != true ]; then
       echo "Warning: Rex isn't showing pane $id yet. Is its Rex window open on this screen? Run \"rexweb doctor\" if it doesn't appear." >&2
     fi
     [ -z "$err" ] || die "the page didn't load: $err"
@@ -521,7 +552,7 @@ case "$cmd" in
   close)
     parse "$@"
     id="$(api /info "$(target)" | jq -r .id)"
-    rex block close "$id" >/dev/null 2>&1 || api /close "$(jq -nc --arg id "$id" '{id:$id}')" >/dev/null
+    api /close "$(jq -nc --arg id "$id" '{id:$id}')" >/dev/null
     [ "$json" = 1 ] && jq -nc --arg id "$id" '{closed:$id}' || echo "$id"
     ;;
 

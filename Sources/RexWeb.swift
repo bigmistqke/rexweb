@@ -13,6 +13,7 @@ struct Config {
   var searchURL = "https://www.google.com/search?q=%s"
   var fallbackBrowser = ""
   var linkTarget = "split"
+  var openMode = "pane"
   var rexBin = ""
   var configError: String?
 
@@ -52,6 +53,9 @@ struct Config {
       if u.contains("%s") { c.searchURL = u } else { c.configError = "search_url needs %s where the query goes" }
     }
     if let f = o["fallback_browser"] as? String { c.fallbackBrowser = f }
+    if let m = o["open"] as? String {
+      if ["pane", "tab"].contains(m) { c.openMode = m } else { c.configError = "open must be \"pane\" or \"tab\"" }
+    }
     if let t = o["links"] as? String {
       if ["tab", "split"].contains(t) { c.linkTarget = t } else { c.configError = "links must be \"split\" or \"tab\"" }
     }
@@ -207,19 +211,22 @@ final class OverlayWindow: NSWindow {
   override var canBecomeMain: Bool { true }
 }
 
-final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDelegate {
+/// One browser pane: the overlay window over a Rex pane, its bar, and its tabs.
+/// `id` is the Rex block ID; each tab's ID is `<block>.<n>`.
+final class Panel: NSObject, NSTextFieldDelegate {
   let id: String
   let session: String
   let window: OverlayWindow
-  let web: WKWebView
+  let strip = TabStrip()
   let bar = NSView()
+  let content = NSView()
   let urlField = NSTextField()
   let backButton = NSButton()
   let forwardButton = NSButton()
   let reloadButton = NSButton()
-  var loadWaiters: [(String?) -> Void] = []
-  var lastError: String?
-  var requested: URL?
+  var tabs: [Tab] = []
+  private(set) var active: Tab!
+  var nextTab = 1
   var lastLabel = ""
   var visible = false
   var lastFrame = NSRect.zero
@@ -233,17 +240,12 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   var cutoutSize = CGSize.zero
 
   static let barHeight: CGFloat = 30
+  static let stripHeight: CGFloat = 28
   static let store = WKWebsiteDataStore(forIdentifier: UUID(uuidString: "6F1C0D2A-9C3B-4E55-9B7A-5E3B0AEB0001")!)
 
   init(id: String, session: String) {
     self.id = id
     self.session = session
-    let conf = WKWebViewConfiguration()
-    conf.websiteDataStore = Panel.store
-    conf.applicationNameForUserAgent = "Version/26.4 Safari/605.1.15"
-    conf.preferences.isElementFullscreenEnabled = true
-    conf.allowsAirPlayForMediaPlayback = true
-    web = WKWebView(frame: .zero, configuration: conf)
     window = OverlayWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
                            styleMask: [.borderless], backing: .buffered, defer: false)
     super.init()
@@ -261,12 +263,6 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     root.layer?.masksToBounds = true
     root.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
     window.contentView = root
-
-    web.navigationDelegate = self
-    web.uiDelegate = self
-    web.isInspectable = true
-    web.allowsBackForwardNavigationGestures = true
-    web.allowsMagnification = true
 
     for (b, sym, tip, sel) in [(backButton, "chevron.left", "Back", #selector(goBack)),
                                (forwardButton, "chevron.right", "Forward", #selector(goForward)),
@@ -290,22 +286,71 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     urlField.action = #selector(submitURL)
     bar.addSubview(urlField)
 
+    strip.panel = self
+    root.addSubview(strip)
     root.addSubview(bar)
-    root.addSubview(web)
-    layout()
+    root.addSubview(content)
     NotificationCenter.default.addObserver(forName: NSWindow.didResizeNotification, object: window, queue: .main) { [weak self] _ in
       self?.layout()
     }
     NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
       guard let self else { return }
       self.lastActive = Date()
+      self.active?.lastActive = Date()
       Rex.async(["focus", "-s", self.session, self.id])
     }
-    web.addObserver(self, forKeyPath: "title", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "URL", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "canGoBack", options: .new, context: nil)
-    web.addObserver(self, forKeyPath: "canGoForward", options: .new, context: nil)
+  }
+
+  /// Adds a tab after the active one; `select` brings it to the front.
+  @discardableResult
+  func addTab(_ url: String, select: Bool) -> Tab {
+    let t = Tab(id: "\(id).\(nextTab)", panel: self)
+    nextTab += 1
+    let at = active.flatMap { a in tabs.firstIndex { $0 === a } }.map { $0 + 1 } ?? tabs.count
+    tabs.insert(t, at: at)
+    content.addSubview(t.web, positioned: .below, relativeTo: active?.web)
+    if !url.isEmpty { t.load(url) }
+    if active == nil || select { self.select(t) } else { tabsChanged() }
+    return t
+  }
+
+  func select(_ t: Tab) {
+    guard tabs.contains(where: { $0 === t }) else { return }
+    let hadFocus = window.isKeyWindow && active.map { window.firstResponder === $0.web } == true
+    active = t
+    t.lastActive = Date()
+    content.addSubview(t.web, positioned: .above, relativeTo: nil)
+    if hadFocus { window.makeFirstResponder(t.web) }
+    tabsChanged()
+  }
+
+  /// Closes one tab; the last one closes the Rex pane, which closes the panel.
+  func closeTab(_ t: Tab) {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
+    if tabs.count == 1 { Rex.async(["block", "close", id]); return }
+    tabs.remove(at: i)
+    if t === active { select(tabs[min(i, tabs.count - 1)]) }
+    t.close()
+    tabsChanged()
+  }
+
+  func move(_ t: Tab, to index: Int) {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
+    tabs.remove(at: i)
+    tabs.insert(t, at: max(0, min(index, tabs.count)))
+    tabsChanged()
+  }
+
+  func cycle(_ step: Int) {
+    guard let i = tabs.firstIndex(where: { $0 === active }) else { return }
+    select(tabs[(i + step + tabs.count) % tabs.count])
+  }
+
+  func tabsChanged() {
+    layout()
+    strip.reload()
     updateChrome()
+    TabStore.save(self)
   }
 
   /// Makes the parts of the panel under `holes` transparent, so the Rex windows there show
@@ -336,26 +381,28 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   func layout() {
     guard let root = window.contentView else { return }
     let b = root.bounds
+    let s = tabs.count > 1 ? Panel.stripHeight : 0
     let h = Panel.barHeight
-    bar.frame = NSRect(x: 0, y: b.height - h, width: b.width, height: h)
+    strip.isHidden = s == 0
+    strip.frame = NSRect(x: 0, y: b.height - s, width: b.width, height: s)
+    bar.frame = NSRect(x: 0, y: b.height - s - h, width: b.width, height: h)
     backButton.frame = NSRect(x: 6, y: 4, width: 24, height: 22)
     forwardButton.frame = NSRect(x: 30, y: 4, width: 24, height: 22)
     reloadButton.frame = NSRect(x: 54, y: 4, width: 24, height: 22)
     urlField.frame = NSRect(x: 84, y: 4, width: max(40, b.width - 92), height: 22)
-    web.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - h))
-  }
-
-  override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
-    updateChrome()
+    content.frame = NSRect(x: 0, y: 0, width: b.width, height: max(0, b.height - s - h))
+    for t in tabs { t.web.frame = content.bounds }
+    strip.layoutTabs()
   }
 
   func updateChrome() {
+    guard let web = active?.web else { return }
     backButton.isEnabled = web.canGoBack
     forwardButton.isEnabled = web.canGoForward
     if window.firstResponder != urlField.currentEditor() {
       urlField.stringValue = web.url?.absoluteString ?? ""
     }
-    guard let title = (web.title?.isEmpty == false ? web.title : web.url?.host), !title.isEmpty else { return }
+    guard let title = active.label, !title.isEmpty else { return }
     let label = String(title.prefix(80))
     if label != lastLabel {
       lastLabel = label
@@ -363,9 +410,73 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     }
   }
 
+  @objc func goBack() { active.web.goBack() }
+  @objc func goForward() { active.web.goForward() }
+  @objc func reload() { active.web.reload() }
+  @objc func submitURL() {
+    active.load(urlField.stringValue)
+    window.makeFirstResponder(active.web)
+  }
+
+  func focusURL() {
+    window.makeFirstResponder(urlField)
+    urlField.currentEditor()?.selectAll(nil)
+  }
+
+  func close() {
+    tabs.forEach { $0.close() }
+    tabs = []
+    window.orderOut(nil)
+    window.close()
+  }
+}
+
+/// One page in a browser pane.
+final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
+  let id: String
+  unowned let panel: Panel
+  let web: WKWebView
+  var loadWaiters: [(String?) -> Void] = []
+  var lastError: String?
+  var requested: URL?
+  var lastActive = Date()
+  var favicon: NSImage?
+  var faviconURL: URL?
+  var popups: [Popup] = []
+
+  init(id: String, panel: Panel) {
+    self.id = id
+    self.panel = panel
+    let conf = WKWebViewConfiguration()
+    conf.websiteDataStore = Panel.store
+    conf.applicationNameForUserAgent = "Version/26.4 Safari/605.1.15"
+    conf.preferences.isElementFullscreenEnabled = true
+    conf.allowsAirPlayForMediaPlayback = true
+    web = WKWebView(frame: .zero, configuration: conf)
+    super.init()
+    web.navigationDelegate = self
+    web.uiDelegate = self
+    web.isInspectable = true
+    web.allowsBackForwardNavigationGestures = true
+    web.allowsMagnification = true
+    for k in Tab.observed { web.addObserver(self, forKeyPath: k, options: .new, context: nil) }
+  }
+
+  static let observed = ["title", "URL", "canGoBack", "canGoForward", "isLoading"]
+
+  var isActive: Bool { panel.active === self }
+  /// The page's title, or its host while it has none.
+  var label: String? { web.title?.isEmpty == false ? web.title : web.url?.host }
+
+  override func observeValue(forKeyPath keyPath: String?, of object: Any?, change: [NSKeyValueChangeKey: Any]?, context: UnsafeMutableRawPointer?) {
+    if keyPath == "URL" { TabStore.save(panel) }
+    if isActive { panel.updateChrome() }
+    panel.strip.reload()
+  }
+
   func info() -> [String: Any] {
-    ["id": id, "session": session, "url": web.url?.absoluteString ?? "", "title": web.title ?? "",
-     "loading": web.isLoading, "visible": visible, "error": orNull(lastError)]
+    ["id": id, "pane": panel.id, "session": panel.session, "url": web.url?.absoluteString ?? "", "title": web.title ?? "",
+     "loading": web.isLoading, "active": isActive, "visible": panel.visible && isActive, "error": orNull(lastError)]
   }
 
   static func normalize(_ raw: String) -> URL? {
@@ -382,7 +493,7 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
   }
 
   func load(_ raw: String, done: ((String?) -> Void)? = nil) {
-    guard let url = Panel.normalize(raw) else { done?("bad url"); return }
+    guard let url = Tab.normalize(raw) else { done?("bad url"); return }
     requested = url
     if let done { loadWaiters.append(done) }
     if url.isFileURL {
@@ -408,21 +519,13 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     w.forEach { $0(err) }
   }
 
-  @objc func goBack() { web.goBack() }
-  @objc func goForward() { web.goForward() }
-  @objc func reload() { web.reload() }
-  @objc func submitURL() {
-    load(urlField.stringValue)
-    window.makeFirstResponder(web)
-  }
-
-  func focusURL() {
-    window.makeFirstResponder(urlField)
-    urlField.currentEditor()?.selectAll(nil)
-  }
-
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) { lastError = nil }
-  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { lastError = nil; finishWaiters(nil); updateChrome() }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    lastError = nil
+    finishWaiters(nil)
+    panel.updateChrome()
+    loadFavicon()
+  }
   func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
   func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
 
@@ -433,16 +536,35 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
     finishWaiters(lastError)
   }
 
-  var popups: [Popup] = []
+  func loadFavicon() {
+    let js = "(document.querySelector('link[rel~=\"icon\"]') || {}).href || (location.protocol.startsWith('http') ? location.origin + '/favicon.ico' : '')"
+    web.evaluateJavaScript(js) { [weak self] v, _ in
+      guard let self, let s = v as? String, let url = URL(string: s), url != self.faviconURL else { return }
+      self.faviconURL = url
+      Panel.store.httpCookieStore.getAllCookies { cookies in
+        var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
+        HTTPCookie.requestHeaderFields(with: cookies.filter { url.host?.hasSuffix($0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) == true })
+          .forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+          guard let data, let img = NSImage(data: data) else { return }
+          DispatchQueue.main.async {
+            guard self.faviconURL == url else { return }
+            self.favicon = img
+            self.panel.strip.reload()
+          }
+        }.resume()
+      }
+    }
+  }
 
   func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
     let isPopup = windowFeatures.width != nil || windowFeatures.height != nil || navigationAction.navigationType == .other
     if !isPopup {
-      if let url = navigationAction.request.url { webView.load(URLRequest(url: url)) }
+      if let url = navigationAction.request.url { panel.addTab(url.absoluteString, select: true) }
       return nil
     }
-    let popup = Popup(configuration: configuration, features: windowFeatures, parent: window)
+    let popup = Popup(configuration: configuration, features: windowFeatures, parent: panel.window)
     popup.onClose = { [weak self, weak popup] in self?.popups.removeAll { $0 === popup } }
     popups.append(popup)
     return popup.web
@@ -450,9 +572,10 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
 
   func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
                decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-    if navigationAction.modifierFlags.contains(.command), let url = navigationAction.request.url,
-       navigationAction.navigationType == .linkActivated {
-      App.shared.openPane(beside: id, session: session, url: url.absoluteString)
+    let flags = navigationAction.modifierFlags
+    if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url,
+       flags.contains(.command) || navigationAction.buttonNumber == 2 {
+      panel.addTab(url.absoluteString, select: flags.contains(.shift))
       decisionHandler(.cancel)
       return
     }
@@ -461,30 +584,190 @@ final class Panel: NSObject, WKNavigationDelegate, WKUIDelegate, NSTextFieldDele
 
   func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
-    let a = NSAlert(); a.messageText = message; a.beginSheetModal(for: window) { _ in completionHandler() }
+    let a = NSAlert(); a.messageText = message; a.beginSheetModal(for: panel.window) { _ in completionHandler() }
   }
 
   func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
     let a = NSAlert(); a.messageText = message; a.addButton(withTitle: "OK"); a.addButton(withTitle: "Cancel")
-    a.beginSheetModal(for: window) { completionHandler($0 == .alertFirstButtonReturn) }
+    a.beginSheetModal(for: panel.window) { completionHandler($0 == .alertFirstButtonReturn) }
   }
 
   func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
                initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping ([URL]?) -> Void) {
     let p = NSOpenPanel(); p.allowsMultipleSelection = parameters.allowsMultipleSelection
     p.canChooseDirectories = parameters.allowsDirectories
-    p.beginSheetModal(for: window) { completionHandler($0 == .OK ? p.urls : nil) }
+    p.beginSheetModal(for: panel.window) { completionHandler($0 == .OK ? p.urls : nil) }
   }
 
   func close() {
     popups.forEach { $0.window.close() }
     popups = []
     finishWaiters("closed")
-    for k in ["title", "URL", "canGoBack", "canGoForward"] { web.removeObserver(self, forKeyPath: k) }
-    window.orderOut(nil)
-    window.close()
+    for k in Tab.observed { web.removeObserver(self, forKeyPath: k) }
+    web.removeFromSuperview()
   }
+}
+
+/// The row of tabs above the bar, shown while a pane has more than one.
+final class TabStrip: NSView {
+  weak var panel: Panel?
+  var items: [TabItem] = []
+
+  override var isFlipped: Bool { true }
+
+  override func draw(_ dirtyRect: NSRect) {
+    NSColor.underPageBackgroundColor.setFill()
+    bounds.fill()
+  }
+
+  func reload() {
+    guard let panel else { return }
+    let tabs = panel.tabs
+    let kept = items.filter { v in tabs.contains { $0 === v.tab } }
+    items.filter { v in !kept.contains(v) }.forEach { $0.removeFromSuperview() }
+    items = tabs.map { t in
+      if let v = kept.first(where: { $0.tab === t }) { return v }
+      let v = TabItem(); v.tab = t; addSubview(v); return v
+    }
+    items.forEach { $0.needsDisplay = true }
+    layoutTabs()
+  }
+
+  func layoutTabs() {
+    guard !items.isEmpty else { return }
+    let pad: CGFloat = 4
+    let w = min(200, (bounds.width - pad * 2) / CGFloat(items.count))
+    for (i, v) in items.enumerated() where !v.dragging {
+      v.frame = NSRect(x: pad + CGFloat(i) * w, y: 3, width: w - 1, height: bounds.height - 3)
+    }
+  }
+
+  func slot(at x: CGFloat) -> Int {
+    let w = min(200, (bounds.width - 8) / CGFloat(max(1, items.count)))
+    return Int(((x - 4) / w).rounded(.down))
+  }
+}
+
+final class TabItem: NSView {
+  weak var tab: Tab?
+  var hovering = false
+  var dragging = false
+  var dragStart: NSPoint?
+  var originX: CGFloat = 0
+  var area: NSTrackingArea?
+
+  override var isFlipped: Bool { true }
+
+  var closeRect: NSRect { NSRect(x: bounds.width - 20, y: (bounds.height - 14) / 2, width: 14, height: 14) }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area { removeTrackingArea(area) }
+    area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+    addTrackingArea(area!)
+  }
+
+  override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+  override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let tab else { return }
+    let on = tab.isActive
+    if on || hovering {
+      let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 0).offsetBy(dx: 0, dy: 0), xRadius: 6, yRadius: 6)
+      (on ? NSColor.windowBackgroundColor : NSColor.windowBackgroundColor.withAlphaComponent(0.5)).setFill()
+      path.fill()
+      NSRect(x: 0, y: bounds.height - 6, width: bounds.width, height: 6).fill()
+    }
+    var x: CGFloat = 8
+    let iconRect = NSRect(x: x, y: (bounds.height - 14) / 2, width: 14, height: 14)
+    if tab.web.isLoading {
+      let p = NSBezierPath()
+      p.appendArc(withCenter: NSPoint(x: iconRect.midX, y: iconRect.midY), radius: 5.5,
+                  startAngle: CGFloat(Date().timeIntervalSince1970 * 360).truncatingRemainder(dividingBy: 360), endAngle: CGFloat(Date().timeIntervalSince1970 * 360).truncatingRemainder(dividingBy: 360) + 270)
+      p.lineWidth = 1.6
+      NSColor.secondaryLabelColor.setStroke()
+      p.stroke()
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.0 / 30) { [weak self] in self?.needsDisplay = true }
+      x += 20
+    } else if let img = tab.favicon {
+      img.draw(in: iconRect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      x += 20
+    }
+    let showClose = on || hovering
+    let title = tab.label ?? "New tab"
+    let para = NSMutableParagraphStyle(); para.lineBreakMode = .byTruncatingTail
+    let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 11.5),
+                                                .foregroundColor: on ? NSColor.labelColor : NSColor.secondaryLabelColor,
+                                                .paragraphStyle: para]
+    let h = (title as NSString).size(withAttributes: attrs).height
+    (title as NSString).draw(in: NSRect(x: x, y: (bounds.height - h) / 2, width: bounds.width - x - (showClose ? 24 : 8), height: h),
+                             withAttributes: attrs)
+    if showClose, let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab") {
+      let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
+      img.withSymbolConfiguration(cfg)?.draw(in: closeRect.insetBy(dx: 2.5, dy: 2.5))
+    }
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let tab else { return }
+    let p = convert(event.locationInWindow, from: nil)
+    if (tab.isActive || hovering) && closeRect.insetBy(dx: -3, dy: -3).contains(p) {
+      tab.panel.closeTab(tab)
+      return
+    }
+    tab.panel.select(tab)
+    dragStart = event.locationInWindow
+    originX = frame.minX
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let start = dragStart, let strip = superview as? TabStrip, let tab else { return }
+    let dx = event.locationInWindow.x - start.x
+    if !dragging && abs(dx) < 4 { return }
+    dragging = true
+    frame.origin.x = max(0, min(strip.bounds.width - frame.width, originX + dx))
+    let target = max(0, min(strip.items.count - 1, strip.slot(at: frame.midX)))
+    if let i = tab.panel.tabs.firstIndex(where: { $0 === tab }), i != target {
+      tab.panel.move(tab, to: target)
+    }
+    strip.layoutTabs()
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    dragStart = nil
+    if dragging { dragging = false; (superview as? TabStrip)?.layoutTabs() }
+  }
+
+  override func otherMouseUp(with event: NSEvent) {
+    if event.buttonNumber == 2, let tab { tab.panel.closeTab(tab) }
+  }
+}
+
+/// Each pane's tabs on disk, so a restart of RexWeb brings them all back.
+enum TabStore {
+  static let dir = Config.dir.appendingPathComponent("tabs")
+
+  static func file(_ block: String) -> URL { dir.appendingPathComponent("\(block).json") }
+
+  static func save(_ p: Panel) {
+    guard !p.tabs.isEmpty else { return }
+    let urls = p.tabs.map { $0.web.url?.absoluteString ?? $0.requested?.absoluteString ?? "" }
+    let active = p.tabs.firstIndex { $0 === p.active } ?? 0
+    guard let data = try? JSONSerialization.data(withJSONObject: ["urls": urls, "active": active]) else { return }
+    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    try? data.write(to: file(p.id), options: .atomic)
+  }
+
+  static func load(_ block: String) -> (urls: [String], active: Int)? {
+    guard let data = try? Data(contentsOf: file(block)),
+          let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+          let urls = o["urls"] as? [String], !urls.isEmpty else { return nil }
+    return (urls, o["active"] as? Int ?? 0)
+  }
+
+  static func remove(_ block: String) { try? FileManager.default.removeItem(at: file(block)) }
 }
 
 final class Popup: NSObject, WKUIDelegate, WKNavigationDelegate, NSWindowDelegate {
@@ -1090,6 +1373,14 @@ enum Links {
   }
 
   static func openInRex(_ url: URL) {
+    if config.openMode == "tab" {
+      let session = frontRexSession()
+      if let p = App.shared.panels.values.filter({ session == nil || $0.session == session }).max(by: { $0.lastActive < $1.lastActive }) {
+        p.addTab(url.absoluteString, select: true)
+        App.shared.focus(p)
+        return
+      }
+    }
     let pane = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/rexweb-pane").path
     Rex.queue.async {
       var args = config.linkTarget == "tab" ? ["run"] : ["split", "--split=right"]
@@ -1181,24 +1472,34 @@ final class App: NSObject, NSApplicationDelegate {
   var keyPanel: Panel? { panels.values.first { $0.window.isKeyWindow } }
 
   func key(_ e: NSEvent) -> Bool {
-    guard let p = keyPanel else { return false }
+    guard let p = keyPanel, let t = p.active else { return false }
     let m = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
     let c = e.charactersIgnoringModifiers?.lowercased() ?? ""
     if m == .command {
       switch c {
       case "l": p.focusURL(); return true
-      case "r": p.web.reload(); return true
-      case "[": p.web.goBack(); return true
-      case "]": p.web.goForward(); return true
-      case "=", "+": p.web.pageZoom = min(3, p.web.pageZoom + 0.1); return true
-      case "-": p.web.pageZoom = max(0.3, p.web.pageZoom - 0.1); return true
-      case "0": p.web.pageZoom = 1; return true
-      case "w": Rex.async(["block", "close", p.id]); return true
+      case "r": t.web.reload(); return true
+      case "[": t.web.goBack(); return true
+      case "]": t.web.goForward(); return true
+      case "=", "+": t.web.pageZoom = min(3, t.web.pageZoom + 0.1); return true
+      case "-": t.web.pageZoom = max(0.3, t.web.pageZoom - 0.1); return true
+      case "0": t.web.pageZoom = 1; return true
+      case "w": p.closeTab(t); return true
+      case "t": p.addTab("", select: true); p.focusURL(); return true
+      case "1", "2", "3", "4", "5", "6", "7", "8":
+        let i = Int(c)! - 1
+        if i < p.tabs.count { p.select(p.tabs[i]) }
+        return true
+      case "9": p.select(p.tabs[p.tabs.count - 1]); return true
       default: break
       }
     }
-    if m == [.command, .shift], c == "r" { p.web.reloadFromOrigin(); return true }
+    if m == [.command, .shift], c == "r" { t.web.reloadFromOrigin(); return true }
     if m == [.command, .shift], c == "b" { openPane(beside: p.id, session: p.session, url: ""); return true }
+    if m == [.command, .shift], ["[", "{"].contains(c) { p.cycle(-1); return true }
+    if m == [.command, .shift], ["]", "}"].contains(c) { p.cycle(1); return true }
+    if e.keyCode == 48, m == .control { p.cycle(1); return true }
+    if e.keyCode == 48, m == [.control, .shift] { p.cycle(-1); return true }
     if m == [.control, .option] || m == [.control, .option, .function] || m == [.control, .option, .numericPad, .function] {
       let dir: String? = [123: "left", 124: "right", 125: "down", 126: "up"][Int(e.keyCode)]
       if let dir { returnToRex(p, focus: dir); return true }
@@ -1223,12 +1524,13 @@ final class App: NSObject, NSApplicationDelegate {
     guard p.visible else { p.pendingFocus = true; return }
     NSApp.activate(ignoringOtherApps: true)
     p.window.makeKey()
-    p.window.makeFirstResponder(p.web)
+    if let t = p.active { p.window.makeFirstResponder(t.web) }
     if p.focusURLWhenShown { p.focusURLWhenShown = false; p.focusURL() }
   }
 
   func closePanel(_ id: String) {
     guard let p = panels.removeValue(forKey: id) else { return }
+    TabStore.remove(id)
     p.close()
   }
 
@@ -1238,16 +1540,25 @@ final class App: NSObject, NSApplicationDelegate {
                "--", "env", "REXWEB_FOCUS=true", pane, url])
   }
 
-  func resolve(_ raw: Any?) -> Panel? {
+  var allTabs: [Tab] { panels.values.flatMap(\.tabs) }
+
+  /// A tab by its ID, a pane's ID (its active tab), an ID suffix, or part of a title.
+  /// Without one, the active tab of the pane used last.
+  func resolve(_ raw: Any?) -> Tab? {
     let s = (raw as? String) ?? ""
-    if s.isEmpty { return panels.values.max { $0.lastActive < $1.lastActive } }
-    if let p = panels[s] { return p }
-    let m = panels.values.filter { $0.id.hasSuffix(s) || $0.lastLabel.localizedCaseInsensitiveContains(s) }
-    return m.count == 1 ? m[0] : nil
+    if s.isEmpty { return panels.values.max { $0.lastActive < $1.lastActive }?.active }
+    if let p = panels[s] { return p.active }
+    if let t = allTabs.first(where: { $0.id == s }) { return t }
+    let ids = allTabs.filter { $0.id.hasSuffix(s) }
+    if ids.count == 1 { return ids[0] }
+    let panes = panels.values.filter { $0.id.hasSuffix(s) }
+    if ids.isEmpty, panes.count == 1 { return panes[0].active }
+    let titled = allTabs.filter { $0.web.title?.localizedCaseInsensitiveContains(s) == true }
+    return ids.isEmpty && panes.isEmpty && titled.count == 1 ? titled[0] : nil
   }
 
-  func js(_ p: Panel, _ body: String, _ args: [String: Any], _ done: @escaping (Any?, String?) -> Void) {
-    p.web.callAsyncJavaScript(body, arguments: ["args": args], in: nil, in: .page) { r in
+  func js(_ t: Tab, _ body: String, _ args: [String: Any], _ done: @escaping (Any?, String?) -> Void) {
+    t.web.callAsyncJavaScript(body, arguments: ["args": args], in: nil, in: .page) { r in
       switch r {
       case .success(let v): done(v, nil)
       case .failure(let e): done(nil, (e as NSError).userInfo["WKJavaScriptExceptionMessage"] as? String ?? e.localizedDescription)
@@ -1272,23 +1583,52 @@ final class App: NSObject, NSApplicationDelegate {
         "config_error": orNull(config.configError),
       ])
     case "/list":
-      return ok(["panels": panels.values.sorted { $0.lastActive > $1.lastActive }.map { $0.info() }])
+      let tabs = panels.values.sorted { $0.lastActive > $1.lastActive }.flatMap(\.tabs)
+      return ok(["panels": tabs.map { $0.info() }])
     case "/register":
       guard let id = input["id"] as? String, let session = input["session"] as? String else { return fail("id and session required") }
-      if let p = panels[id] { return ok(p.info()) }
+      if let p = panels[id] { return ok(p.active.info()) }
       let p = Panel(id: id, session: session)
       panels[id] = p
       tracker.refresh(session)
-      if let url = input["url"] as? String, !url.isEmpty { p.load(url) }
-      log("pane \(id.suffix(6)) registered")
       let url = input["url"] as? String ?? ""
+      if let saved = TabStore.load(id) {
+        saved.urls.forEach { p.addTab($0, select: false) }
+        p.select(p.tabs[max(0, min(saved.active, p.tabs.count - 1))])
+      } else {
+        p.addTab(url, select: true)
+      }
+      log("pane \(id.suffix(6)) registered with \(p.tabs.count) tab(s)")
       if input["focus"] as? Bool == true {
         p.focusURLWhenShown = url.isEmpty
         self.focus(p)
       }
-      return ok(p.info())
+      return ok(p.active.info())
+    case "/tab":
+      let want = input["id"] as? String ?? ""
+      let session = input["session"] as? String ?? ""
+      let pane: Panel?
+      if !want.isEmpty {
+        pane = panels[want] ?? resolve(want)?.panel
+        if pane == nil { return fail("no browser pane matches \(want)") }
+      } else {
+        pane = panels.values.filter { session.isEmpty || $0.session == session }.max { $0.lastActive < $1.lastActive }
+      }
+      guard let pane else { return reply(404, ["error": "no browser pane to add a tab to"]) }
+      let focus = input["focus"] as? Bool == true
+      let url = input["url"] as? String ?? ""
+      let t = pane.addTab(url, select: focus || pane.tabs.isEmpty)
+      if focus {
+        pane.focusURLWhenShown = url.isEmpty
+        self.focus(pane)
+      }
+      return ok(t.info())
     case "/close":
       guard let id = input["id"] as? String else { return fail("id required") }
+      if panels[id] == nil, let t = allTabs.first(where: { $0.id == id }) {
+        t.panel.closeTab(t)
+        return ok(["closed": id])
+      }
       closePanel(id)
       return ok(["closed": id])
     case "/cookies":
@@ -1326,7 +1666,7 @@ final class App: NSObject, NSApplicationDelegate {
             let group = DispatchGroup()
             for c in cookies { group.enter(); Panel.store.httpCookieStore.setCookie(c) { group.leave() } }
             group.notify(queue: .main) {
-              let reloadIDs = input["reload"] as? Bool == true ? self.panels.values.map { p in p.web.reload(); return p.id } : []
+              let reloadIDs = input["reload"] as? Bool == true ? self.allTabs.map { t in t.web.reload(); return t.id } : []
               ok(["imported": cookies.count, "skipped": skipped, "reloaded": reloadIDs])
             }
           }
@@ -1338,10 +1678,14 @@ final class App: NSObject, NSApplicationDelegate {
     default: break
     }
 
-    guard let p = resolve(input["id"]) else {
+    guard let t = resolve(input["id"]) else {
       return fail(panels.isEmpty ? "no browser panes; open one with `rexweb open URL`" : "no single pane matches \(input["id"] ?? "")")
     }
-    if route != "/info" { p.lastActive = Date() }
+    let p = t.panel
+    if route != "/info" { p.lastActive = Date(); t.lastActive = Date() }
+    if ["/click", "/type", "/press"].contains(route), !t.isActive {
+      return fail("tab \(t.id) isn't in front, so it can't take clicks or typing. Bring it forward with `rexweb focus -b \(t.id)`. eval, snapshot, and screenshot still work.")
+    }
 
     if ["/click", "/type", "/press"].contains(route), !p.visible {
       func retry(_ left: Int) {
@@ -1355,42 +1699,42 @@ final class App: NSObject, NSApplicationDelegate {
     }
     switch route {
     case "/info":
-      ok(p.info())
+      ok(t.info())
     case "/loaded":
       var replied = false
       let timeout = (input["timeout"] as? NSNumber)?.doubleValue ?? 30
       DispatchQueue.main.asyncAfter(deadline: .now() + timeout) {
-        if !replied { replied = true; reply(408, ["error": "the page was still loading after \(Int(timeout))s", "url": p.web.url?.absoluteString ?? ""]) }
+        if !replied { replied = true; reply(408, ["error": "the page was still loading after \(Int(timeout))s", "url": t.web.url?.absoluteString ?? ""]) }
       }
-      p.waitForLoad { err in
+      t.waitForLoad { err in
         guard !replied else { return }
         replied = true
-        err == nil ? ok(p.info()) : reply(502, ["error": err!, "url": p.web.url?.absoluteString ?? ""])
+        err == nil ? ok(t.info()) : reply(502, ["error": err!, "url": t.web.url?.absoluteString ?? ""])
       }
     case "/nav", "/open":
       guard let url = input["url"] as? String else { return fail("url required") }
-      p.load(url) { err in
-        let e = err ?? p.refusedError
-        e == nil ? ok(p.info()) : reply(502, ["error": e!, "url": url])
+      t.load(url) { err in
+        let e = err ?? t.refusedError
+        e == nil ? ok(t.info()) : reply(502, ["error": e!, "url": url])
       }
       DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-        if !p.web.isLoading, let e = p.refusedError { p.finishWaiters(e) }
+        if !t.web.isLoading, let e = t.refusedError { t.finishWaiters(e) }
       }
-    case "/back": p.web.goBack(); p.waitForLoad { _ in ok(p.info()) }
-    case "/forward": p.web.goForward(); p.waitForLoad { _ in ok(p.info()) }
-    case "/reload": p.web.reload(); p.waitForLoad { _ in ok(p.info()) }
-    case "/focus": focus(p); ok(p.info())
+    case "/back": t.web.goBack(); t.waitForLoad { _ in ok(t.info()) }
+    case "/forward": t.web.goForward(); t.waitForLoad { _ in ok(t.info()) }
+    case "/reload": t.web.reload(); t.waitForLoad { _ in ok(t.info()) }
+    case "/focus": t.panel.select(t); focus(t.panel); ok(t.info())
     case "/eval":
       let code = input["js"] as? String ?? ""
-      js(p, JS.evaluate(code, asExpression: true), [:]) { v, e in
+      js(t, JS.evaluate(code, asExpression: true), [:]) { v, e in
         guard let e else { return ok(["value": v ?? NSNull()]) }
         if !e.contains("SyntaxError") && !e.contains("Unexpected") { return fail(e) }
-        self.js(p, JS.evaluate(code, asExpression: false), [:]) { v, e in e == nil ? ok(["value": v ?? NSNull()]) : fail(e!) }
+        self.js(t, JS.evaluate(code, asExpression: false), [:]) { v, e in e == nil ? ok(["value": v ?? NSNull()]) : fail(e!) }
       }
     case "/snapshot":
       let args: [String: Any] = ["max": input["max"] ?? 400, "textMax": input["text_max"] ?? 6000]
       func attempt(_ left: Int) {
-        js(p, JS.snapshot, args) { v, e in
+        js(t, JS.snapshot, args) { v, e in
           if let e { return fail(e) }
           if v == nil || v is NSNull, left > 0 {
             return DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { attempt(left - 1) }
@@ -1401,32 +1745,32 @@ final class App: NSObject, NSApplicationDelegate {
       }
       attempt(10)
     case "/click":
-      js(p, JS.resolve, ["target": input["target"] as? String ?? ""]) { v, e in
+      js(t, JS.resolve, ["target": input["target"] as? String ?? ""]) { v, e in
         guard e == nil, let d = v as? [String: Any] else { return fail(e ?? "resolve failed") }
         if let err = d["error"] as? String { return fail(err) }
         let x = (d["x"] as? NSNumber)?.doubleValue ?? 0, y = (d["y"] as? NSNumber)?.doubleValue ?? 0
-        self.nativeClick(p, x: x, y: y)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { p.waitForLoad { _ in ok(p.info()) } }
+        self.nativeClick(t, x: x, y: y)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { t.waitForLoad { _ in ok(t.info()) } }
       }
     case "/type":
-      js(p, JS.fill, ["target": input["target"] as? String ?? "", "text": input["text"] as? String ?? "",
+      js(t, JS.fill, ["target": input["target"] as? String ?? "", "text": input["text"] as? String ?? "",
                      "clear": input["clear"] as? Bool ?? false, "submit": input["submit"] as? Bool ?? false]) { v, e in
         guard e == nil else { return fail(e!) }
         if let d = v as? [String: Any], let err = d["error"] as? String { return fail(err) }
         if let d = v as? [String: Any], d["native"] as? Bool == true {
-          p.window.makeFirstResponder(p.web)
-          p.web.insertText(input["text"] as? String ?? "")
-          if input["submit"] as? Bool == true { _ = self.nativeKey(p, "enter") }
+          p.window.makeFirstResponder(t.web)
+          t.web.insertText(input["text"] as? String ?? "")
+          if input["submit"] as? Bool == true { _ = self.nativeKey(t, "enter") }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { p.waitForLoad { _ in ok(p.info()) } }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { t.waitForLoad { _ in ok(t.info()) } }
       }
     case "/press":
       guard let k = input["key"] as? String else { return fail("key required") }
-      if nativeKey(p, k) { ok(["pressed": k]) } else { fail("unknown key \(k)") }
+      if nativeKey(t, k) { ok(["pressed": k]) } else { fail("unknown key \(k)") }
     case "/shot":
       let path = (input["path"] as? String) ?? NSTemporaryDirectory() + "rexweb-\(p.id.suffix(6))-\(Int(Date().timeIntervalSince1970)).png"
       guard path.lowercased().hasSuffix(".png") else { return fail("screenshot path must end in .png") }
-      p.web.takeSnapshot(with: nil) { img, err in
+      t.web.takeSnapshot(with: nil) { img, err in
         guard let img, let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
               let png = rep.representation(using: .png, properties: [:]) else { return fail(err?.localizedDescription ?? "snapshot failed") }
         do { try png.write(to: URL(fileURLWithPath: path)); ok(["path": path, "width": rep.pixelsWide, "height": rep.pixelsHigh]) }
@@ -1436,14 +1780,14 @@ final class App: NSObject, NSApplicationDelegate {
       let deadline = Date().addingTimeInterval((input["timeout"] as? NSNumber)?.doubleValue ?? 15)
       let args: [String: Any] = ["selector": input["selector"] as? String ?? "", "text": input["text"] as? String ?? ""]
       func poll() {
-        js(p, JS.exists, args) { v, _ in
-          if v as? Bool == true { return ok(p.info()) }
+        js(t, JS.exists, args) { v, _ in
+          if v as? Bool == true { return ok(t.info()) }
           if Date() > deadline { return reply(408, ["error": "timed out"]) }
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.1, execute: poll)
         }
       }
-      p.waitForLoad { err in
-        if let err { return reply(502, ["error": err, "url": p.web.url?.absoluteString ?? ""]) }
+      t.waitForLoad { err in
+        if let err { return reply(502, ["error": err, "url": t.web.url?.absoluteString ?? ""]) }
         poll()
       }
     default:
@@ -1451,9 +1795,10 @@ final class App: NSObject, NSApplicationDelegate {
     }
   }
 
-  func nativeClick(_ p: Panel, x: Double, y: Double) {
-    let zoom = p.web.pageZoom * p.web.magnification
-    let pt = p.web.convert(NSPoint(x: x * zoom, y: y * zoom), to: nil)
+  func nativeClick(_ t: Tab, x: Double, y: Double) {
+    let p = t.panel
+    let zoom = t.web.pageZoom * t.web.magnification
+    let pt = t.web.convert(NSPoint(x: x * zoom, y: y * zoom), to: nil)
     let t = ProcessInfo.processInfo.systemUptime
     for (type, dt) in [(NSEvent.EventType.leftMouseDown, 0.0), (.leftMouseUp, 0.03)] {
       if let ev = NSEvent.mouseEvent(with: type, location: pt, modifierFlags: [], timestamp: t + dt,
@@ -1463,7 +1808,7 @@ final class App: NSObject, NSApplicationDelegate {
     }
   }
 
-  func nativeKey(_ p: Panel, _ name: String) -> Bool {
+  func nativeKey(_ t: Tab, _ name: String) -> Bool {
     let keys: [String: (UInt16, String)] = [
       "enter": (36, "\r"), "return": (36, "\r"), "tab": (48, "\t"), "escape": (53, "\u{1b}"), "esc": (53, "\u{1b}"),
       "backspace": (51, "\u{7f}"), "delete": (117, "\u{f728}"), "space": (49, " "),
@@ -1471,7 +1816,8 @@ final class App: NSObject, NSApplicationDelegate {
       "home": (115, "\u{f729}"), "end": (119, "\u{f72b}"), "pageup": (116, "\u{f72c}"), "pagedown": (121, "\u{f72d}"),
     ]
     guard let (code, chars) = keys[name.lowercased()] else { return false }
-    if p.window.firstResponder == nil || p.window.firstResponder === p.window { p.window.makeFirstResponder(p.web) }
+    let p = t.panel
+    if p.window.firstResponder == nil || p.window.firstResponder === p.window { p.window.makeFirstResponder(t.web) }
     let t = ProcessInfo.processInfo.systemUptime
     for type in [NSEvent.EventType.keyDown, .keyUp] {
       if let ev = NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [], timestamp: t, windowNumber: p.window.windowNumber,
