@@ -2,12 +2,27 @@ import AppKit
 import ApplicationServices
 
 /// Live pane bodies from Rex's Accessibility tree. They follow a drag-resize at screen rate, while Rex's layout reports come about once a second.
-/// Rex's layout still decides which panes exist and where they belong; this only sharpens the frame of a pane already placed.
+/// Rex's layout decides which panes exist; with Accessibility allowed, this decides where each one shows, and whether it shows at all.
 final class AXPanes {
   static let askedFile = Config.dir.appendingPathComponent("accessibility-asked")
 
-  private var areas: [String: (element: AXUIElement, shape: String)] = [:]
+  /// What Accessibility says about a pane's body.
+  enum Body {
+    /// Where the pane shows now, in screen coordinates with a top-left origin.
+    case live(CGRect)
+    /// No text area in Rex's windows shows the pane: another tab or pane is in front.
+    case notShown
+    /// Accessibility isn't allowed; Rex's layout is all there is.
+    case unknown
+  }
+
+  /// How long a pane goes without a text area carrying its label before a match by position alone is accepted.
+  /// Covers a label Rex never shows; until then the pane stays hidden rather than show over another pane.
+  static let labelGrace: TimeInterval = 1
+
+  private var areas: [String: (text: AXUIElement, group: AXUIElement, shape: String)] = [:]
   private var lastSearch: [String: Date] = [:]
+  private var lostSince: [String: Date] = [:]
   private var trusted = AXIsProcessTrusted()
   private var reported = false
 
@@ -33,40 +48,55 @@ final class AXPanes {
     }
   }
 
-  /// Pane `id`'s live body in screen coordinates with a top-left origin, or nil to keep Rex's layout.
-  /// `shape` is the pane's PaneLayout.shape; a new shape matches the pane again.
-  func body(of id: String, expected: CGRect, shape: String) -> CGRect? {
-    guard trusted else { return nil }
-    if let a = areas[id], a.shape == shape, let f = Self.frame(a.element) { return f }
+  /// Pane `id`'s body. `labels` are the labels RexWeb gave its Rex pane, newest first; `shape` is its PaneLayout.shape.
+  func body(of id: String, labels: [String], expected: CGRect, shape: String) -> Body {
+    guard trusted else { return .unknown }
+    if let a = areas[id], a.shape == shape,
+       PaneMatch.carries(Self.attr(a.group, kAXDescriptionAttribute) ?? "", labels: labels),
+       let f = Self.frame(a.text) {
+      return .live(f)
+    }
     areas[id] = nil
-    if let t = lastSearch[id], Date().timeIntervalSince(t) < 0.5 { return nil }
+    if let t = lastSearch[id], Date().timeIntervalSince(t) < 0.15 { return .notShown }
     lastSearch[id] = Date()
-    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.superlogical.rex").first?.processIdentifier else { return nil }
+    guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: "com.superlogical.rex").first?.processIdentifier else { return .unknown }
     let found = Self.textAreas(pid: pid)
-    guard let i = PaneMatch.match(expected: [id: expected], candidates: found.map(\.frame))[id] else { return nil }
-    areas[id] = (found[i].element, shape)
-    return found[i].frame
+    let candidates = found.map { (description: $0.description, frame: $0.frame) }
+    var pick = PaneMatch.pick(labels: labels, expected: expected, candidates: candidates)
+    if pick == nil {
+      let since = lostSince[id] ?? Date()
+      lostSince[id] = since
+      if Date().timeIntervalSince(since) >= Self.labelGrace {
+        pick = PaneMatch.pick(labels: [], expected: expected, candidates: candidates)
+      }
+    }
+    guard let i = pick else { return .notShown }
+    lostSince[id] = nil
+    areas[id] = (found[i].text, found[i].group, shape)
+    return .live(found[i].frame)
   }
 
   func forget(_ id: String) {
     areas[id] = nil
     lastSearch[id] = nil
+    lostSince[id] = nil
   }
 
-  /// Every pane's terminal text area in Rex's windows. Each pane, a browser pane included, is a terminal block.
-  static func textAreas(pid: pid_t) -> [(element: AXUIElement, frame: CGRect)] {
+  /// Every pane's terminal text area in Rex's windows, with its pane group and that group's description, the pane's label.
+  /// Each pane, a browser pane included, is a terminal block.
+  static func textAreas(pid: pid_t) -> [(text: AXUIElement, group: AXUIElement, description: String, frame: CGRect)] {
     let app = AXUIElementCreateApplication(pid)
     AXUIElementSetMessagingTimeout(app, 0.05)
-    var found: [(AXUIElement, CGRect)] = []
-    func walk(_ e: AXUIElement, _ depth: Int) {
+    var found: [(AXUIElement, AXUIElement, String, CGRect)] = []
+    func walk(_ e: AXUIElement, parent: AXUIElement, _ depth: Int) {
       if attr(e, kAXRoleAttribute) as String? == kAXTextAreaRole {
-        if let f = frame(e) { found.append((e, f)) }
+        if let f = frame(e) { found.append((e, parent, attr(parent, kAXDescriptionAttribute) ?? "", f)) }
         return
       }
       guard depth < 12, let kids: [AXUIElement] = attr(e, kAXChildrenAttribute) else { return }
-      kids.forEach { walk($0, depth + 1) }
+      kids.forEach { walk($0, parent: e, depth + 1) }
     }
-    for w: AXUIElement in attr(app, kAXWindowsAttribute) ?? [] { walk(w, 0) }
+    for w: AXUIElement in attr(app, kAXWindowsAttribute) ?? [] { walk(w, parent: w, 0) }
     return found
   }
 

@@ -239,6 +239,8 @@ final class Panel: NSObject, NSTextFieldDelegate {
   var nextTab = 1
   var closed = ClosedTabs()
   var lastLabel = ""
+  /// The labels last given to the Rex pane, newest first; Rex may still show the older one.
+  var rexLabels: [String] = []
   var visible = false
   var lastFrame = NSRect.zero
   var layoutKey = ""
@@ -465,6 +467,7 @@ final class Panel: NSObject, NSTextFieldDelegate {
     let label = String(title.prefix(80))
     if label != lastLabel {
       lastLabel = label
+      rexLabels = [label] + rexLabels.prefix(1)
       Rex.setLabel(block: id, session: session, label)
     }
   }
@@ -1275,7 +1278,12 @@ final class Tracker {
       }
       if Date() < p.settleUntil { hide(p); continue }
       let (layoutBody, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
-      let body = ax.body(of: p.id, expected: layoutBody, shape: key) ?? layoutBody
+      let body: CGRect
+      switch ax.body(of: p.id, labels: p.rexLabels, expected: layoutBody, shape: key) {
+      case .live(let r): body = r
+      case .notShown: hide(p); continue
+      case .unknown: body = layoutBody
+      }
       if let l = p.window.contentView?.layer, l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
       guard body.width > 20, body.height > 20 else { hide(p); continue }
       let x0 = (body.minX).rounded(.up), x1 = (body.maxX).rounded(.down)

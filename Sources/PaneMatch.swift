@@ -5,22 +5,23 @@ enum PaneMatch {
   /// How far, summed over the four edges in points, a text area may sit from a block's expected body and still be its.
   static let tolerance: CGFloat = 60
 
-  /// Each block's candidate index: the nearest one to its expected body, each candidate used at most once.
-  static func match(expected: [String: CGRect], candidates: [CGRect]) -> [String: Int] {
-    var pairs: [(block: String, index: Int, distance: CGFloat)] = []
-    for (block, want) in expected {
-      for (i, c) in candidates.enumerated() {
-        let d = abs(c.minX - want.minX) + abs(c.minY - want.minY) + abs(c.maxX - want.maxX) + abs(c.maxY - want.maxY)
-        if d <= tolerance { pairs.append((block, i, d)) }
-      }
+  /// The text area that shows a pane: the nearest one whose group carries one of the pane's `labels`.
+  /// Rex reuses its text areas for other panes when a tab or pane switches, so position alone can point at another pane.
+  /// With no label yet, the nearest within `tolerance` of the body Rex's layout gives the pane. nil when none shows it.
+  static func pick(labels: [String], expected: CGRect, candidates: [(description: String, frame: CGRect)]) -> Int? {
+    let pool = candidates.enumerated().filter { _, c in
+      labels.isEmpty ? distance(c.frame, expected) <= tolerance : carries(c.description, labels: labels)
     }
-    var result: [String: Int] = [:]
-    var used = Set<Int>()
-    for p in pairs.sorted(by: { $0.distance < $1.distance }) where result[p.block] == nil && !used.contains(p.index) {
-      result[p.block] = p.index
-      used.insert(p.index)
-    }
-    return result
+    return pool.min { distance($0.element.frame, expected) < distance($1.element.frame, expected) }?.offset
+  }
+
+  /// Whether a text area's group `description` is one of the pane's labels. Without labels, any is.
+  static func carries(_ description: String, labels: [String]) -> Bool {
+    labels.isEmpty || labels.contains(description)
+  }
+
+  static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {
+    abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.maxX - b.maxX) + abs(a.maxY - b.maxY)
   }
 
   /// A screen rect with its origin at the top left, as Accessibility and the window server give it, in AppKit's bottom-left coordinates.

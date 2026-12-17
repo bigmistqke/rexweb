@@ -18,6 +18,7 @@ stripGeometryTests()
 tabOpenTests()
 rexEventTests()
 paneMatchTests()
+paneIdentityTests()
 tabActionsTests()
 
 if failures > 0 {
