@@ -17,6 +17,7 @@ paneLayoutTests()
 stripGeometryTests()
 tabOpenTests()
 rexEventTests()
+paneMatchTests()
 
 if failures > 0 {
   print("\(failures) failed")

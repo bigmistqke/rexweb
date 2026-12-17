@@ -33,6 +33,24 @@ If `~/.local/bin` is not on your PATH, the script prints the exact line to add.
 Do not share a built `RexWeb.app`. It is signed only for your Mac. Build it
 from the repo.
 
+### Accessibility, for resizing panes smoothly
+
+Rex reports a pane's new size about once a second while you drag its border.
+With Accessibility allowed, RexWeb reads the panes' frames from Rex's window
+instead, so a browser pane follows the drag as you make it. RexWeb asks for
+the permission once. Without it, panes catch up once a second, and
+`~/.rexweb/links.log` says why.
+
+macOS ties the permission to the app's signature. The default build is signed
+ad hoc, which changes with every build, so the permission must be allowed again
+after each one. Sign with an identity of your own to keep it:
+
+```sh
+make install SIGN="Apple Development: Your Name (TEAMID)"
+```
+
+`security find-identity -v -p codesigning` lists yours.
+
 ### Update
 
 ```sh

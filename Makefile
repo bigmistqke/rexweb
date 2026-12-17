@@ -2,6 +2,8 @@ APP := build/RexWeb.app
 PREFIX ?= $(HOME)/.local
 APPDIR ?= $(HOME)/Applications
 ARCH := $(shell uname -m)
+# A stable identity, such as "Apple Development: …", keeps macOS permissions like Accessibility across rebuilds; - signs ad hoc.
+SIGN ?= -
 
 .PHONY: build test install uninstall clean
 build: $(APP)
@@ -11,12 +13,12 @@ $(APP): $(wildcard Sources/*.swift) Info.plist bin/rexweb-pane bin/rexweb AGENTS
 	swiftc -O -swift-version 5 -target $(ARCH)-apple-macos14 Sources/*.swift -o $(APP)/Contents/MacOS/RexWeb
 	cp Info.plist $(APP)/Contents/Info.plist
 	cp bin/rexweb-pane bin/rexweb AGENTS.md $(APP)/Contents/Resources/
-	codesign --force --sign - $(APP)
+	codesign --force --sign "$(SIGN)" $(APP)
 	touch $(APP)
 
 test:
 	mkdir -p build
-	swiftc -swift-version 5 -target $(ARCH)-apple-macos14 Sources/LinkRoute.swift Sources/Stacking.swift Sources/PaneLayout.swift Sources/StripGeometry.swift Sources/TabOpen.swift Sources/RexEvent.swift Tests/*.swift -o build/tests
+	swiftc -swift-version 5 -target $(ARCH)-apple-macos14 Sources/LinkRoute.swift Sources/Stacking.swift Sources/PaneLayout.swift Sources/StripGeometry.swift Sources/TabOpen.swift Sources/RexEvent.swift Sources/PaneMatch.swift Tests/*.swift -o build/tests
 	build/tests
 
 install: build

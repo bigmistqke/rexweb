@@ -988,8 +988,10 @@ final class Tracker {
   var streams: [String: Process] = [:]
   var rexWasActive = false
   var insets = RexChrome.read()
+  let ax = AXPanes()
 
   func start() {
+    ax.start()
     Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in self?.tick() }
     Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
       self?.insets = RexChrome.read()
@@ -1164,12 +1166,13 @@ final class Tracker {
         if p.window.isKeyWindow { p.pendingFocus = true }
       }
       if Date() < p.settleUntil { hide(p); continue }
-      let (body, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
+      let (layoutBody, radius) = Tracker.body(frac, floating: place.floating, in: rw.bounds, ins)
+      let body = ax.body(of: p.id, expected: layoutBody, shape: key) ?? layoutBody
       if let l = p.window.contentView?.layer, l.cornerRadius != CGFloat(radius) { l.cornerRadius = CGFloat(radius) }
       guard body.width > 20, body.height > 20 else { hide(p); continue }
       let x0 = (body.minX).rounded(.up), x1 = (body.maxX).rounded(.down)
       let y0 = (body.minY).rounded(.up), y1 = (body.maxY).rounded(.down)
-      let ns = NSRect(x: x0, y: primaryHeight - y1, width: x1 - x0, height: y1 - y0)
+      let ns = PaneMatch.nsRect(fromScreen: CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0), primaryHeight: primaryHeight)
       if ns != p.lastFrame { p.window.setFrame(ns, display: true); p.lastFrame = ns }
 
       let front: FrontApp = rexActive ? .rex : NSApp.isActive ? .rexWeb : .other
@@ -1639,6 +1642,7 @@ final class App: NSObject, NSApplicationDelegate {
 
   func closePanel(_ id: String) {
     guard let p = panels.removeValue(forKey: id) else { return }
+    tracker.ax.forget(id)
     TabStore.remove(id)
     p.close()
   }
