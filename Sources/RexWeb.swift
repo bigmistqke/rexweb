@@ -1824,7 +1824,7 @@ final class App: NSObject, NSApplicationDelegate {
       tracker.refresh(session)
       let url = input["url"] as? String ?? ""
       if let saved = TabStore.load(id) {
-        for (url, n) in zip(saved.urls, saved.numbers) { p.addTab(url, select: false, number: n) }
+        for (url, n) in zip(saved.urls, saved.numbers) { p.addTab(url, select: false, number: n, at: p.tabs.count) }
         p.select(p.tabs[max(0, min(saved.active, p.tabs.count - 1))])
       } else {
         p.addTab(url, select: true)
