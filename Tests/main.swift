@@ -22,6 +22,7 @@ paneIdentityTests()
 tabActionsTests()
 cookieImportTests()
 cookieMatchTests()
+localFileTests()
 
 if failures > 0 {
   print("\(failures) failed")

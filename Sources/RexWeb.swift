@@ -562,7 +562,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
     requested = url
     if let done { loadWaiters.append(done) }
     if url.isFileURL {
-      web.loadFileURL(url, allowingReadAccessTo: URL(fileURLWithPath: "/"))
+      web.loadFileURL(url, allowingReadAccessTo: LocalFile.readAccess(for: url))
     } else {
       web.load(URLRequest(url: url))
     }
