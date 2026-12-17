@@ -984,7 +984,7 @@ final class Tracker {
   var focusedSession: String?
   var refreshing = Set<String>()
   var dirty = Set<String>()
-  var eventsProcess: Process?
+  var streams: [String: Process] = [:]
   var rexWasActive = false
   var insets = RexChrome.read()
 
@@ -998,29 +998,43 @@ final class Tracker {
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
       self?.tick()
     }
-    startEvents()
   }
 
-  func startEvents() {
+  /// Follows the session's events, refreshing on each one that can move a pane, until no browser pane is left in it.
+  func watch(_ session: String) {
+    guard streams[session] == nil else { return }
     let p = Process()
     p.executableURL = URL(fileURLWithPath: config.rexBin)
-    p.arguments = ["events", "--all", "--json"]
+    p.arguments = ["events", "-s", session, "--json"]
     let out = Pipe()
     p.standardOutput = out
     p.standardError = FileHandle.nullDevice
+    var pending = Data()
     out.fileHandleForReading.readabilityHandler = { [weak self] h in
       let d = h.availableData
       if d.isEmpty { return }
-      DispatchQueue.main.async { self?.refreshAll() }
+      pending.append(d)
+      var moved = false
+      while let nl = pending.firstIndex(of: UInt8(ascii: "\n")) {
+        if RexEvent.changesLayout(pending[pending.startIndex..<nl]) { moved = true }
+        pending.removeSubrange(pending.startIndex...nl)
+      }
+      if moved { DispatchQueue.main.async { self?.refresh(session) } }
     }
     p.terminationHandler = { [weak self] _ in
-      DispatchQueue.main.asyncAfter(deadline: .now() + 2) { self?.startEvents() }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+        guard let self else { return }
+        self.streams[session] = nil
+        if App.shared.panels.values.contains(where: { $0.session == session }) { self.watch(session) }
+      }
     }
-    do { try p.run(); eventsProcess = p } catch { log("events failed: \(error)") }
+    do { try p.run(); streams[session] = p } catch { log("events failed: \(error)") }
   }
 
   func refreshAll() {
-    for s in Set(App.shared.panels.values.map(\.session)) { refresh(s) }
+    let sessions = Set(App.shared.panels.values.map(\.session))
+    for (s, p) in streams where !sessions.contains(s) { p.terminate() }
+    for s in sessions { watch(s); refresh(s) }
   }
 
   func refresh(_ session: String) {
@@ -1684,6 +1698,7 @@ final class App: NSObject, NSApplicationDelegate {
       if let p = panels[id] { return ok(p.active.info()) }
       let p = Panel(id: id, session: session)
       panels[id] = p
+      tracker.watch(session)
       tracker.refresh(session)
       let url = input["url"] as? String ?? ""
       if let saved = TabStore.load(id) {

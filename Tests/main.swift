@@ -16,6 +16,7 @@ stackingTests()
 paneLayoutTests()
 stripGeometryTests()
 tabOpenTests()
+rexEventTests()
 
 if failures > 0 {
   print("\(failures) failed")
