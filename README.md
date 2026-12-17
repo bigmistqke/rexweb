@@ -115,11 +115,13 @@ rexweb links on
 A person must be at the screen. macOS shows a dialog to confirm the default
 browser.
 
-Links that you click in Rex now open in a browser pane beside the pane you
-clicked in. With `"open": "tab"`, they open as a tab in the browser pane that
-the session used last, the one an agent last opened a page in or you last
-clicked into. Links from other apps, and from `open` in a shell, still go to your
-previous browser. RexWeb becomes your default browser. It checks where each
+Links that you click in Rex now open in a browser pane split to the right of
+the pane you clicked in. With `"open": "tab"`, they open as a tab in the browser
+pane that the same Rex session used last, the one an agent last opened a page in
+or you last clicked into, and never in another session's pane. Links from other
+apps, and from `open` in a shell, still go to your previous browser.
+`~/.rexweb/links.log` records where each link came from, and why one that
+didn't reach a pane went to your previous browser. RexWeb becomes your default browser. It checks where each
 link came from and passes the rest on. `rexweb links off` restores your
 previous browser.
 

@@ -147,6 +147,11 @@ enum Rex {
 
   @discardableResult
   static func run(_ args: [String]) -> Data? {
+    call(args).output
+  }
+
+  /// Runs rex; `output` is nil when it fails, and `error` holds what it printed on stderr.
+  static func call(_ args: [String]) -> (output: Data?, error: String) {
     let p = Process()
     if config.rexBin.contains("/") {
       p.executableURL = URL(fileURLWithPath: config.rexBin)
@@ -155,13 +160,18 @@ enum Rex {
       p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
       p.arguments = [config.rexBin] + args
     }
-    let out = Pipe()
+    let out = Pipe(), err = Pipe()
     p.standardOutput = out
-    p.standardError = FileHandle.nullDevice
-    do { try p.run() } catch { log("rex failed: \(error)"); return nil }
+    p.standardError = err
+    do { try p.run() } catch { log("rex failed: \(error)"); return (nil, "\(error)") }
+    var errData = Data()
+    let errDone = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async { errData = err.fileHandleForReading.readDataToEndOfFile(); errDone.signal() }
     let data = out.fileHandleForReading.readDataToEndOfFile()
+    errDone.wait()
     p.waitUntilExit()
-    return p.terminationStatus == 0 ? data : nil
+    let message = String(decoding: errData, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    return (p.terminationStatus == 0 ? data : nil, message)
   }
 
   static func view(_ session: String) -> [String: Any]? {
@@ -1076,12 +1086,6 @@ final class Tracker {
     return nil
   }
 
-  static func focused(in view: [String: Any]) -> String? {
-    guard let active = view["active_window_id"] as? String,
-          let w = (view["windows"] as? [[String: Any]])?.first(where: { $0["window_id"] as? String == active }) else { return nil }
-    return w["focused_block_id"] as? String
-  }
-
   func tick() {
     let panels = App.shared.panels.values
     if panels.isEmpty { return }
@@ -1129,7 +1133,7 @@ final class Tracker {
         App.shared.focus(p)
       }
 
-      let isFocused = Tracker.focused(in: v) == p.id
+      let isFocused = LinkRoute.focusedBlock(in: v) == p.id
       if isFocused && !p.focusedInRex && rexActive {
         App.shared.focus(p)
       }
@@ -1142,8 +1146,7 @@ final class Tracker {
     let wins = Tracker.rexWindows().rex
     let live = Set(wins.map(\.number))
     windowSession = windowSession.filter { live.contains($0.key) }
-    focusedSession = (RexChrome.value("lastFocusedSession") as? Data)
-      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["sessionID"] as? String
+    focusedSession = LinkRoute.session(fromPreference: RexChrome.value("lastFocusedSession"))
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     guard rexActive, let front = wins.first, let session = focusedSession else { pendingPair = nil; return }
     if let p = pendingPair, p.0 == front.number, p.1 == session {
@@ -1407,22 +1410,15 @@ enum Links {
     NSWorkspace.shared.open([url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
   }
 
-  static func frontRexSession() -> String? {
-    guard let win = Tracker.rexWindows().rex.first else { return nil }
-    guard let data = Rex.run(["ls", "--json"]),
-          let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let sessions = o["sessions"] as? [[String: Any]] else { return nil }
-    let match = sessions.filter { s in
-      guard let l = s["label"] as? String, !l.isEmpty else { return false }
-      return win.name == l || win.name.hasSuffix(" - \(l)")
-    }.max { ($0["label"] as? String ?? "").count < ($1["label"] as? String ?? "").count }
-    return match?["session_id"] as? String
-  }
-
   static func openInRex(_ url: URL) {
+    CFPreferencesAppSynchronize(RexChrome.domain)
+    guard let session = LinkRoute.session(fromPreference: RexChrome.value("lastFocusedSession")) else {
+      record("no focused Rex session, so \(url.host ?? "") goes to the fallback browser")
+      forward(url); return
+    }
     if config.openMode == "tab" {
-      let session = frontRexSession()
-      if let p = App.shared.panels.values.filter({ session == nil || $0.session == session }).max(by: { $0.lastActive < $1.lastActive }) {
+      let panes = App.shared.panels.values.map { LinkPane(id: $0.id, session: $0.session, lastActive: $0.lastActive) }
+      if let id = LinkRoute.pane(in: session, of: panes), let p = App.shared.panels[id] {
         p.addTab(url.absoluteString, select: true)
         App.shared.focus(p)
         return
@@ -1430,10 +1426,15 @@ enum Links {
     }
     let pane = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/rexweb-pane").path
     Rex.queue.async {
-      var args = config.linkTarget == "tab" ? ["run"] : ["split", "--split=right"]
-      if let s = frontRexSession() { args += ["-s", s] }
-      args += ["--shell=none", "--label", "browser", "--", "env", "REXWEB_FOCUS=true", pane, url.absoluteString]
-      if Rex.run(args) == nil { DispatchQueue.main.async { forward(url) } }
+      let args = LinkRoute.newPaneArgs(session: session, view: Rex.view(session), linkTarget: config.linkTarget)
+        + ["--shell=none", "--label", "browser", "--", "env", "REXWEB_FOCUS=true", pane, url.absoluteString]
+      let (output, error) = Rex.call(args)
+      if output == nil {
+        DispatchQueue.main.async {
+          record("rex \(args.prefix(5).joined(separator: " ")) failed: \(error.isEmpty ? "no message" : error)")
+          forward(url)
+        }
+      }
     }
   }
 
@@ -1875,8 +1876,3 @@ final class App: NSObject, NSApplicationDelegate {
     return true
   }
 }
-
-let app = NSApplication.shared
-app.delegate = App.shared
-app.setActivationPolicy(.accessory)
-app.run()
