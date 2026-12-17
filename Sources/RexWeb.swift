@@ -608,7 +608,7 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
       self.faviconURL = url
       Panel.store.httpCookieStore.getAllCookies { cookies in
         var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 10)
-        HTTPCookie.requestHeaderFields(with: cookies.filter { url.host?.hasSuffix($0.domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))) == true })
+        HTTPCookie.requestHeaderFields(with: cookies.filter { CookieMatch.sends(domain: $0.domain, path: $0.path, secure: $0.isSecure, to: url) })
           .forEach { req.setValue($1, forHTTPHeaderField: $0) }
         URLSession.shared.dataTask(with: req) { data, _, _ in
           guard let data, let img = NSImage(data: data) else { return }
