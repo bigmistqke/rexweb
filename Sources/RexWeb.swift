@@ -1653,8 +1653,11 @@ final class App: NSObject, NSApplicationDelegate {
     if Links.fromRex(pid) { Links.openInRex(url) } else { Links.forward(url) }
   }
 
+  /// HTML files opened with RexWeb (it's registered for them) and URLs AppKit hands over. Only Rex's own get a pane, as with link clicks.
   func application(_ sender: NSApplication, open urls: [URL]) {
-    urls.forEach { Links.openInRex($0) }
+    let pid = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
+    let fromRex = Links.fromRex(pid)
+    urls.forEach { fromRex ? Links.openInRex($0) : Links.forward($0) }
   }
 
   func applicationDidFinishLaunching(_ n: Notification) {
