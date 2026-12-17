@@ -1052,7 +1052,7 @@ final class Tracker {
     return (rex, all.filter { !main.contains($0.number) }, order)
   }
 
-  static func placement(of id: String, in view: [String: Any]) -> (rect: CGRect, floating: Bool)? {
+  static func placement(of id: String, in view: [String: Any]) -> (rect: CGRect, floating: Bool, window: [String: Any])? {
     guard let active = view["active_window_id"] as? String,
           let windows = view["windows"] as? [[String: Any]],
           let win = windows.first(where: { w in
@@ -1062,13 +1062,13 @@ final class Tracker {
           }),
           win["window_id"] as? String == active else { return nil }
     if let z = win["zoomed_block_id"] as? String, !z.isEmpty {
-      return z == id ? (CGRect(x: 0, y: 0, width: 1, height: 1), false) : nil
+      return z == id ? (CGRect(x: 0, y: 0, width: 1, height: 1), false, win) : nil
     }
     for l in win["layers"] as? [[String: Any]] ?? [] {
       if let r = find(id, in: l["layout"]) {
-        if l["kind"] as? String == "tiled" { return (r, false) }
+        if l["kind"] as? String == "tiled" { return (r, false, win) }
         if (l["state"] as? String) == "minimized" { return nil }
-        return (r, true)
+        return (r, true, win)
       }
     }
     return nil
@@ -1103,7 +1103,7 @@ final class Tracker {
       let frac = place.rect
       guard let rw = window(for: p, place, v, rexWins, primaryHeight) else { hide(p); continue }
 
-      let key = "\(frac) \(place.floating) \(ins) \(rw.number)"
+      let key = PaneLayout.shape(of: place.window, floating: place.floating, rexWindow: rw.number, insets: "\(ins)")
       if key != p.layoutKey {
         p.layoutKey = key
         p.settleUntil = Date().addingTimeInterval(0.4)
@@ -1163,7 +1163,7 @@ final class Tracker {
     pendingPair = (front.number, session)
   }
 
-  func window(for p: Panel, _ place: (rect: CGRect, floating: Bool), _ v: [String: Any], _ rexWins: [RexWindow], _ primaryHeight: CGFloat) -> RexWindow? {
+  func window(for p: Panel, _ place: (rect: CGRect, floating: Bool, window: [String: Any]), _ v: [String: Any], _ rexWins: [RexWindow], _ primaryHeight: CGFloat) -> RexWindow? {
     let label = v["label"] as? String ?? ""
     if let w = rexWins.first(where: { !$0.name.isEmpty && ($0.name == label || $0.name.hasSuffix(" - \(label)")) }) { return w }
     if let w = rexWins.first(where: { windowSession[$0.number] == p.session }) { return w }
