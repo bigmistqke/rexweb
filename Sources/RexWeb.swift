@@ -662,6 +662,8 @@ final class TabStrip: NSView {
     let g = geometry
     for (v, r) in zip(items, g.tabs) where !v.dragging { v.frame = r }
     plus.frame = g.plus
+    plus.glyph = g.plusGlyph.offsetBy(dx: -g.plus.minX, dy: -g.plus.minY)
+    plus.needsDisplay = true
   }
 }
 
@@ -684,16 +686,14 @@ final class PlusButton: NSView {
   override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
   override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
 
+  /// The glyph's rect, set by the strip from StripGeometry.plusGlyph.
+  var glyph = NSRect.zero
+
   override func draw(_ dirtyRect: NSRect) {
-    if hovering {
-      NSColor.windowBackgroundColor.withAlphaComponent(0.5).setFill()
-      NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
-    }
     guard let img = NSImage(systemSymbolName: "plus", accessibilityDescription: "New tab") else { return }
-    let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+    let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
       .applying(.init(paletteColors: [hovering ? .labelColor : .secondaryLabelColor]))
-    let side: CGFloat = 12
-    img.withSymbolConfiguration(cfg)?.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side))
+    img.withSymbolConfiguration(cfg)?.draw(in: glyph)
   }
 
   override func mouseUp(with event: NSEvent) {
@@ -713,7 +713,8 @@ final class TabItem: NSView {
 
   override var isFlipped: Bool { true }
 
-  var closeRect: NSRect { NSRect(x: bounds.width - 20, y: (bounds.height - 14) / 2, width: 14, height: 14) }
+  var closeGlyph: NSRect { StripGeometry.closeGlyph(inTabOf: bounds.size) }
+  var closeRect: NSRect { closeGlyph.insetBy(dx: -2.5, dy: -2.5) }
 
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
@@ -762,7 +763,7 @@ final class TabItem: NSView {
     if showClose, let img = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Close tab") {
       let cfg = NSImage.SymbolConfiguration(pointSize: 9, weight: .semibold)
         .applying(.init(paletteColors: [on ? .labelColor : .secondaryLabelColor]))
-      img.withSymbolConfiguration(cfg)?.draw(in: closeRect.insetBy(dx: 2.5, dy: 2.5))
+      img.withSymbolConfiguration(cfg)?.draw(in: closeGlyph)
     }
   }
 
