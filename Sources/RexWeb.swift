@@ -956,6 +956,9 @@ final class Tracker {
       self?.learnWindows()
     }
     Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.refreshAll() }
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] _ in
+      self?.tick()
+    }
     startEvents()
   }
 
@@ -1114,6 +1117,10 @@ final class Tracker {
       let y0 = (body.minY).rounded(.up), y1 = (body.maxY).rounded(.down)
       let ns = NSRect(x: x0, y: primaryHeight - y1, width: x1 - x0, height: y1 - y0)
       if ns != p.lastFrame { p.window.setFrame(ns, display: true); p.lastFrame = ns }
+
+      let front: FrontApp = rexActive ? .rex : NSApp.isActive ? .rexWeb : .other
+      let level: NSWindow.Level = Stacking.floats(rexWindow: rw.number, rexWindows: rexWins.map(\.number), order: order, frontApp: front) ? .floating : .normal
+      if p.window.level != level { p.window.level = level }
 
       let mine = p.window.windowNumber
       let iMine = order.firstIndex(of: mine), iRex = order.firstIndex(of: rw.number)
