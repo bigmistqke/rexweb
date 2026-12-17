@@ -18,6 +18,7 @@ stripGeometryTests()
 tabOpenTests()
 rexEventTests()
 paneMatchTests()
+tabActionsTests()
 
 if failures > 0 {
   print("\(failures) failed")

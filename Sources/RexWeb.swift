@@ -237,6 +237,7 @@ final class Panel: NSObject, NSTextFieldDelegate {
   var tabs: [Tab] = []
   private(set) var active: Tab!
   var nextTab = 1
+  var closed = ClosedTabs()
   var lastLabel = ""
   var visible = false
   var lastFrame = NSRect.zero
@@ -313,14 +314,15 @@ final class Panel: NSObject, NSTextFieldDelegate {
 
   /// Adds a tab after the active one; `select` brings it to the front.
   /// `number` restores a saved tab under its old ID; a new tab takes the next free one.
+  /// `at` places it in the strip; by default it goes right after the tab in front.
   @discardableResult
-  func addTab(_ url: String, select: Bool, number: Int? = nil) -> Tab {
+  func addTab(_ url: String, select: Bool, number: Int? = nil, at index: Int? = nil) -> Tab {
     let n = number ?? nextTab
     nextTab = max(nextTab, n + 1)
     let t = Tab(id: "\(id).\(n)", panel: self)
     lastActive = Date()
-    let at = active.flatMap { a in tabs.firstIndex { $0 === a } }.map { $0 + 1 } ?? tabs.count
-    tabs.insert(t, at: at)
+    let at = index ?? active.flatMap { a in tabs.firstIndex { $0 === a } }.map { $0 + 1 } ?? tabs.count
+    tabs.insert(t, at: max(0, min(at, tabs.count)))
     content.addSubview(t.web, positioned: .below, relativeTo: active?.web)
     if !url.isEmpty { t.load(url) }
     if active == nil || select { self.select(t) } else { tabsChanged() }
@@ -341,10 +343,38 @@ final class Panel: NSObject, NSTextFieldDelegate {
   func closeTab(_ t: Tab) {
     guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
     if tabs.count == 1 { Rex.async(["block", "close", id]); return }
+    closed.push(url: t.address, index: i)
     tabs.remove(at: i)
     if t === active { select(tabs[min(i, tabs.count - 1)]) }
     t.close()
     tabsChanged()
+  }
+
+  func reopenClosed() {
+    guard let c = closed.pop() else { return }
+    addTab(c.url, select: true, at: TabActions.reopenIndex(saved: c.index, count: tabs.count))
+  }
+
+  func duplicate(_ t: Tab) {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
+    addTab(t.address, select: true, at: TabActions.duplicateIndex(of: i))
+  }
+
+  func closeOthers(_ t: Tab) {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
+    TabActions.others(count: tabs.count, keep: i).map { tabs[$0] }.forEach(closeTab)
+  }
+
+  func closeToTheRight(_ t: Tab) {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
+    TabActions.toTheRight(count: tabs.count, of: i).map { tabs[$0] }.forEach(closeTab)
+  }
+
+  /// Opens the tab's page in a new browser pane to the right of this one, and closes the tab here.
+  func moveToNewPane(_ t: Tab) {
+    guard tabs.count > 1 else { return }
+    App.shared.openPane(beside: id, session: session, url: t.address)
+    closeTab(t)
   }
 
   func move(_ t: Tab, to index: Int) {
@@ -451,6 +481,9 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
   var loadWaiters: [(String?) -> Void] = []
   var lastError: String?
   var requested: URL?
+
+  /// The page's address, or the one it was asked to load while it hasn't one yet.
+  var address: String { web.url?.absoluteString ?? requested?.absoluteString ?? "" }
   var lastActive = Date()
   var favicon: NSImage?
   var faviconURL: URL?
@@ -769,6 +802,10 @@ final class TabItem: NSView {
 
   override func mouseDown(with event: NSEvent) {
     guard let tab else { return }
+    if event.modifierFlags.contains(.control) {
+      NSMenu.popUpContextMenu(TabMenu.make(for: tab), with: event, for: self)
+      return
+    }
     let p = convert(event.locationInWindow, from: nil)
     if (tab.isActive || hovering) && closeRect.insetBy(dx: -3, dy: -3).contains(p) {
       tab.panel.closeTab(tab)
@@ -800,6 +837,60 @@ final class TabItem: NSView {
   override func otherMouseUp(with event: NSEvent) {
     if event.buttonNumber == 2, let tab { tab.panel.closeTab(tab) }
   }
+
+  override func menu(for event: NSEvent) -> NSMenu? {
+    guard let tab else { return nil }
+    return TabMenu.make(for: tab)
+  }
+}
+
+/// The menu a right-click on a tab opens. Its shortcuts are the ones the panel's key handler already takes.
+enum TabMenu {
+  final class Action: NSObject {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
+    @objc func fire() { run() }
+  }
+
+  static func make(for tab: Tab) -> NSMenu {
+    let p = tab.panel
+    let i = p.tabs.firstIndex { $0 === tab } ?? 0
+    let url = URL(string: tab.address)
+    let menu = NSMenu()
+    menu.autoenablesItems = false
+    func add(_ title: String, key: String = "", shift: Bool = false, enabled: Bool = true, _ run: @escaping () -> Void) {
+      let action = Action(run)
+      let item = NSMenuItem(title: title, action: #selector(Action.fire), keyEquivalent: key)
+      item.target = action
+      item.representedObject = action
+      item.keyEquivalentModifierMask = shift ? [.command, .shift] : .command
+      item.isEnabled = enabled
+      menu.addItem(item)
+    }
+    add("New Tab", key: "t") { p.addTab("", select: true); p.focusURL() }
+    menu.addItem(.separator())
+    add("Reload", key: "r") { tab.web.reload() }
+    add("Duplicate Tab", enabled: url != nil) { p.duplicate(tab) }
+    add("Copy Link", enabled: url != nil) {
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(tab.address, forType: .string)
+    }
+    add("Open in \(fallbackName())", enabled: url != nil) { if let url { Links.forward(url) } }
+    add("Move Tab to New Pane", enabled: p.tabs.count > 1) { p.moveToNewPane(tab) }
+    menu.addItem(.separator())
+    add("Close Tab", key: "w") { p.closeTab(tab) }
+    add("Close Other Tabs", enabled: p.tabs.count > 1) { p.closeOthers(tab) }
+    add("Close Tabs to the Right", enabled: i < p.tabs.count - 1) { p.closeToTheRight(tab) }
+    menu.addItem(.separator())
+    add("Reopen Closed Tab", key: "t", shift: true, enabled: !p.closed.isEmpty) { p.reopenClosed() }
+    return menu
+  }
+
+  /// The browser that links from outside Rex go to, by its name, such as "Google Chrome".
+  static func fallbackName() -> String {
+    guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Links.fallbackID) else { return "Default Browser" }
+    return FileManager.default.displayName(atPath: app.path).replacingOccurrences(of: ".app", with: "")
+  }
 }
 
 /// Each pane's tabs on disk, so a restart of RexWeb brings them all back.
@@ -810,7 +901,7 @@ enum TabStore {
 
   static func save(_ p: Panel) {
     guard !p.tabs.isEmpty else { return }
-    let urls = p.tabs.map { $0.web.url?.absoluteString ?? $0.requested?.absoluteString ?? "" }
+    let urls = p.tabs.map(\.address)
     let numbers = p.tabs.map { Int($0.id.split(separator: ".").last ?? "") ?? 0 }
     let active = p.tabs.firstIndex { $0 === p.active } ?? 0
     guard let data = try? JSONSerialization.data(withJSONObject: ["urls": urls, "numbers": numbers, "active": active]) else { return }
@@ -1607,6 +1698,7 @@ final class App: NSObject, NSApplicationDelegate {
       }
     }
     if m == [.command, .shift], c == "r" { t.web.reloadFromOrigin(); return true }
+    if m == [.command, .shift], c == "t" { p.reopenClosed(); return true }
     if m == [.command, .shift], c == "b" { openPane(beside: p.id, session: p.session, url: ""); return true }
     if m == [.command, .shift], ["[", "{"].contains(c) { p.cycle(-1); return true }
     if m == [.command, .shift], ["]", "}"].contains(c) { p.cycle(1); return true }

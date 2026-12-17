@@ -113,7 +113,10 @@ Right-click and choose **Inspect Element** for Web Inspector.
 A browser pane holds one or more tabs, in a row under the pane's header: each
 tab shows the page's icon and title. Click a tab to show it, drag it to reorder,
 and close it with its `×` or a middle-click. The `+` after the last tab opens a
-new tab, as `Cmd`-`T` does.
+new tab, as `Cmd`-`T` does. Right-click a tab for the usual tab menu: reload,
+duplicate, copy its link, open it in your other browser or in a pane of its own,
+close it, the other tabs or the ones to its right, and reopen a closed tab
+(`Shift`-`Cmd`-`T`).
 The pane's header shows the title of the tab in front.
 
 To open pages as tabs rather than panes, set `"open": "tab"` in
