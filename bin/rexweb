@@ -432,6 +432,11 @@ case "$cmd" in
       checks+=("$(jq -nc --argjson ok "$([ "$ok" = 1 ] && echo true || echo false)" --arg n "$name" --arg d "$detail" '{ok:$ok, check:$n, detail:$d}')")
       [ "$json" = 1 ] || printf '%-5s %-14s %s\n' "$([ "$ok" = 1 ] && echo ok || echo FAIL)" "$name" "$detail"
     }
+    # An optional feature that's off: reported, without failing the doctor.
+    note() {
+      checks+=("$(jq -nc --arg n "$1" --arg d "$2" '{ok:true, check:$n, detail:$d, note:true}')")
+      [ "$json" = 1 ] || printf '%-5s %-14s %s\n' note "$1" "$2"
+    }
     if command -v rexweb >/dev/null 2>&1; then check 1 path "rexweb is $(command -v rexweb)"
     else check 0 path "rexweb isn't on PATH. Add: export PATH=\"\$HOME/.local/bin:\$PATH\""; fi
     if command -v rex >/dev/null 2>&1 && rv="$(rex version 2>/dev/null | head -1)"; then check 1 rex "$rv"
@@ -450,6 +455,8 @@ case "$cmd" in
       if [ "$(jq -r .rex_windows <<<"$h")" -gt 0 ]; then check 1 window "RexWeb sees $(jq -r .rex_windows <<<"$h") Rex window(s)"
       else check 0 window "RexWeb sees no Rex window. Open Rex on this screen; browser panes only show while their Rex window is visible"; fi
       ce="$(jq -r '.config_error // empty' <<<"$h")"; [ -n "$ce" ] && check 0 config "$ce"
+      if [ "$(jq -r .accessibility <<<"$h")" = true ]; then check 1 accessibility "panes follow a drag-resize as you make it"
+      else note accessibility "not allowed: panes follow a drag-resize about once a second. Allow RexWeb in System Settings > Privacy & Security > Accessibility"; fi
       if [ -n "$(token)" ] && raw /list >/dev/null 2>&1 && jq -e '.panels' >/dev/null 2>&1 <<<"$(raw /list)"; then check 1 token "the CLI can talk to RexWeb"
       else check 0 token "RexWeb refused the CLI's token. Restart it: pkill -x RexWeb"; fi
     else check 0 running "RexWeb isn't answering on 127.0.0.1:$port. Run: pkill -x RexWeb, then rexweb doctor"; fi

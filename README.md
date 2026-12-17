@@ -39,7 +39,7 @@ Rex reports a pane's new size about once a second while you drag its border.
 With Accessibility allowed, RexWeb reads the panes' frames from Rex's window
 instead, so a browser pane follows the drag as you make it. RexWeb asks for
 the permission once. Without it, panes catch up once a second, and
-`~/.rexweb/links.log` says why.
+`rexweb doctor` says so.
 
 macOS ties the permission to the app's signature. The default build is signed
 ad hoc, which changes with every build, so the permission must be allowed again
@@ -142,8 +142,7 @@ the pane you clicked in. With `"open": "tab"`, they open as a tab in the browser
 pane that the same Rex session used last, the one an agent last opened a page in
 or you last clicked into, and never in another session's pane. Links from other
 apps, and from `open` in a shell, still go to your previous browser.
-`~/.rexweb/links.log` records where each link came from, and why one that
-didn't reach a pane went to your previous browser. RexWeb becomes your default browser. It checks where each
+RexWeb becomes your default browser. It checks where each
 link came from and passes the rest on. `rexweb links off` restores your
 previous browser.
 

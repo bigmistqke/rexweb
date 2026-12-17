@@ -1547,21 +1547,18 @@ enum Links {
 
   /// Whether a link came from Rex: the sender, or the process that started it, is Rex or runs from
   /// inside a Rex app bundle. A shell's `open` in a Rex pane is two steps away, so it doesn't count.
-  /// Also returns the two processes, for the links log.
-  static func fromRex(_ pid: pid_t) -> (Bool, String) {
-    var names: [String] = []
+  static func fromRex(_ pid: pid_t) -> Bool {
     var p = pid
     for _ in 0..<2 where p > 1 {
       let bundle = NSRunningApplication(processIdentifier: p)?.bundleIdentifier ?? ""
       var buf = [CChar](repeating: 0, count: 4096)
       let path = proc_pidpath(p, &buf, UInt32(buf.count)) > 0 ? String(cString: buf) : ""
-      names.append("\(p):\(bundle.isEmpty ? (path as NSString).lastPathComponent : bundle)")
       if bundle.hasPrefix("com.superlogical.rex") || path.range(of: #"/Rex( Beta)?\.app/"#, options: .regularExpression) != nil {
-        return (true, names.joined(separator: "<"))
+        return true
       }
       p = parent(of: p)
     }
-    return (false, names.isEmpty ? "pid \(pid)" : names.joined(separator: "<"))
+    return false
   }
 
   static func parent(of pid: pid_t) -> pid_t {
@@ -1570,16 +1567,6 @@ enum Links {
     var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
     guard sysctl(&mib, 4, &info, &size, nil, 0) == 0, size > 0 else { return 0 }
     return info.kp_eproc.e_ppid
-  }
-
-  static let logFile = Config.dir.appendingPathComponent("links.log")
-
-  /// Appends one line to ~/.rexweb/links.log, which keeps its last 200 lines.
-  static func record(_ line: String) {
-    log("link: \(line)")
-    let stamp = ISO8601DateFormatter().string(from: Date())
-    let old = (try? String(contentsOf: logFile, encoding: .utf8))?.split(separator: "\n").suffix(199).joined(separator: "\n") ?? ""
-    try? ((old.isEmpty ? "" : old + "\n") + "\(stamp) \(line)\n").write(to: logFile, atomically: true, encoding: .utf8)
   }
 
   static func forward(_ url: URL) {
@@ -1593,7 +1580,7 @@ enum Links {
   static func openInRex(_ url: URL) {
     CFPreferencesAppSynchronize(RexChrome.domain)
     guard let session = LinkRoute.session(fromPreference: RexChrome.value("lastFocusedSession")) else {
-      record("no focused Rex session, so \(url.host ?? "") goes to the fallback browser")
+      log("no focused Rex session, so \(url.host ?? "") goes to the fallback browser")
       forward(url); return
     }
     if config.openMode == "tab" {
@@ -1611,7 +1598,7 @@ enum Links {
       let (output, error) = Rex.call(args)
       if output == nil {
         DispatchQueue.main.async {
-          record("rex \(args.prefix(5).joined(separator: " ")) failed: \(error.isEmpty ? "no message" : error)")
+          log("rex \(args.prefix(5).joined(separator: " ")) failed: \(error.isEmpty ? "no message" : error)")
           forward(url)
         }
       }
@@ -1658,9 +1645,7 @@ final class App: NSObject, NSApplicationDelegate {
   @objc func handleURLEvent(_ event: NSAppleEventDescriptor, reply: NSAppleEventDescriptor) {
     guard let raw = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue, let url = URL(string: raw) else { return }
     let pid = event.attributeDescriptor(forKeyword: keySenderPIDAttr)?.int32Value ?? 0
-    let (fromRex, chain) = Links.fromRex(pid)
-    Links.record("\(fromRex ? "rex" : "other") \(chain) \(url.host ?? url.scheme ?? "")")
-    if fromRex { Links.openInRex(url) } else { Links.forward(url) }
+    if Links.fromRex(pid) { Links.openInRex(url) } else { Links.forward(url) }
   }
 
   func application(_ sender: NSApplication, open urls: [URL]) {
@@ -1811,6 +1796,7 @@ final class App: NSObject, NSApplicationDelegate {
         "rex_windows": wins.count,
         "window_names": wins.isEmpty ? NSNull() as Any : wins.contains { !$0.name.isEmpty } as Any,
         "config_error": orNull(config.configError),
+        "accessibility": AXIsProcessTrusted(),
       ])
     case "/list":
       let tabs = panels.values.sorted { $0.lastActive > $1.lastActive }.flatMap(\.tabs)

@@ -24,7 +24,6 @@ final class AXPanes {
   private var lastSearch: [String: Date] = [:]
   private var lostSince: [String: Date] = [:]
   private var trusted = AXIsProcessTrusted()
-  private var reported = false
 
   /// Asks for Accessibility once ever, then rechecks every 2 s so a later grant takes effect without a restart.
   func start() {
@@ -39,13 +38,7 @@ final class AXPanes {
 
   private func recheck() {
     trusted = AXIsProcessTrusted()
-    if trusted {
-      reported = false
-    } else if !reported {
-      reported = true
-      areas = [:]
-      Links.record("accessibility: not allowed, so panes follow a drag-resize only as often as Rex reports its layout, about once a second. Allow RexWeb in System Settings > Privacy & Security > Accessibility")
-    }
+    if !trusted { areas = [:] }
   }
 
   /// Pane `id`'s body. `labels` are the labels RexWeb gave its Rex pane, newest first; `shape` is its PaneLayout.shape.
