@@ -5,10 +5,15 @@ ARCH := $(shell uname -m)
 # A stable identity, such as "Apple Development: …", keeps macOS permissions like Accessibility across rebuilds; - signs ad hoc.
 SIGN ?= -
 
-.PHONY: build test install uninstall clean
+.PHONY: build test install uninstall clean FORCE
 build: $(APP)
 
-$(APP): $(wildcard Sources/*.swift) Info.plist bin/rexweb-pane bin/rexweb AGENTS.md
+# Holds the signing identity, and changes only when it does, so a new SIGN rebuilds the app.
+build/.sign: FORCE
+	@mkdir -p build
+	@echo '$(SIGN)' | cmp -s - $@ || echo '$(SIGN)' > $@
+
+$(APP): $(wildcard Sources/*.swift) Info.plist bin/rexweb-pane bin/rexweb AGENTS.md build/.sign
 	mkdir -p $(APP)/Contents/MacOS $(APP)/Contents/Resources
 	swiftc -O -swift-version 5 -target $(ARCH)-apple-macos14 Sources/*.swift -o $(APP)/Contents/MacOS/RexWeb
 	cp Info.plist $(APP)/Contents/Info.plist
