@@ -1,4 +1,5 @@
 import CoreGraphics
+import Foundation
 
 /// Pairs browser panes with the text areas Rex shows in its Accessibility tree, by where they sit on screen.
 enum PaneMatch {
@@ -15,9 +16,16 @@ enum PaneMatch {
     return pool.min { distance($0.element.frame, expected) < distance($1.element.frame, expected) }?.offset
   }
 
-  /// Whether a text area's group `description` is one of the pane's labels. Without labels, any is.
+  /// How many leading characters a label Rex shortened must still share with the pane's label to count as its.
+  static let minimumSharedLabel = 12
+
+  /// Whether a text area's group `description` is one of the pane's labels: the same once trimmed, or the start of one Rex shortened. Without labels, any is.
   static func carries(_ description: String, labels: [String]) -> Bool {
-    labels.isEmpty || labels.contains(description)
+    let d = description.trimmingCharacters(in: .whitespacesAndNewlines)
+    return labels.isEmpty || labels.contains { label in
+      let l = label.trimmingCharacters(in: .whitespacesAndNewlines)
+      return d == l || (d.count >= minimumSharedLabel && l.hasPrefix(d))
+    }
   }
 
   static func distance(_ a: CGRect, _ b: CGRect) -> CGFloat {

@@ -51,3 +51,14 @@ func paneIdentityTests() {
   expect(PaneMatch.carries("Claude Code ~/rg/develop", labels: page), false, "and is dropped the moment Rex hands it to another pane")
   expect(PaneMatch.carries("anything", labels: []), true, "without a label to compare, a match is kept")
 }
+
+func paneLabelTests() {
+  let long = "#8723 - eye: an agent's audit of a run, and why the verdict was what it was, with "
+  expect(PaneMatch.carries("#8723 - eye: an agent's audit of a run, and why the verdict was what it was, with", labels: [long]), true,
+         "a label Rex trimmed of its trailing space still carries")
+  expect(PaneMatch.carries("#8723 - eye: an agent's audit of a run", labels: [long]), true,
+         "a label Rex shortened still carries")
+  expect(PaneMatch.carries("zsh", labels: ["zsh ~/rg/develop"]), false,
+         "a few shared letters aren't enough: another pane's short label doesn't carry")
+  expect(PaneMatch.carries("develop", labels: ["#8723 - eye"]), false, "another pane's label doesn't carry")
+}

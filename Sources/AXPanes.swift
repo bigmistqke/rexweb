@@ -20,7 +20,8 @@ final class AXPanes {
   /// Covers a label Rex never shows; until then the pane stays hidden rather than show over another pane.
   static let labelGrace: TimeInterval = 1
 
-  private var areas: [String: (text: AXUIElement, group: AXUIElement, shape: String)] = [:]
+  /// Each pane's text area, with the labels it was matched by; empty when it was matched by position alone.
+  private var areas: [String: (text: AXUIElement, group: AXUIElement, shape: String, labels: [String])] = [:]
   private var lastSearch: [String: Date] = [:]
   private var lostSince: [String: Date] = [:]
   private var trusted = AXIsProcessTrusted()
@@ -45,7 +46,7 @@ final class AXPanes {
   func body(of id: String, labels: [String], expected: CGRect, shape: String) -> Body {
     guard trusted else { return .unknown }
     if let a = areas[id], a.shape == shape,
-       PaneMatch.carries(Self.attr(a.group, kAXDescriptionAttribute) ?? "", labels: labels),
+       PaneMatch.carries(Self.attr(a.group, kAXDescriptionAttribute) ?? "", labels: a.labels),
        let f = Self.frame(a.text) {
       return .live(f)
     }
@@ -56,16 +57,18 @@ final class AXPanes {
     let found = Self.textAreas(pid: pid)
     let candidates = found.map { (description: $0.description, frame: $0.frame) }
     var pick = PaneMatch.pick(labels: labels, expected: expected, candidates: candidates)
+    var matchedBy = labels
     if pick == nil {
       let since = lostSince[id] ?? Date()
       lostSince[id] = since
       if Date().timeIntervalSince(since) >= Self.labelGrace {
         pick = PaneMatch.pick(labels: [], expected: expected, candidates: candidates)
+        matchedBy = []
       }
     }
     guard let i = pick else { return .notShown }
     lostSince[id] = nil
-    areas[id] = (found[i].text, found[i].group, shape)
+    areas[id] = (found[i].text, found[i].group, shape, matchedBy)
     return .live(found[i].frame)
   }
 
