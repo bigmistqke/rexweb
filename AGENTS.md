@@ -35,7 +35,7 @@ commands act on the pane someone used last, which may belong to another agent
 or to the person.
 
 ```sh
-id=$(rexweb open --focus=false localhost:3000) || echo "load failed: see stderr"
+id=$(rexweb open localhost:3000) || echo "load failed: see stderr"
 rexweb snapshot -b "$id"                  # numbered controls, then the page text
 rexweb click -b "$id" e3                  # refs last until the next snapshot
 rexweb type -b "$id" --submit e1 'hello'
@@ -45,6 +45,9 @@ rexweb screenshot -b "$id" /tmp/page.png
 rexweb close -b "$id"
 ```
 
+- `open` shows the page in front and leaves the person's keyboard where it is.
+  `--focus` also gives the page the keyboard. Pass it only when the person asks
+  to type there. `--background` opens a tab behind the one in front.
 - `open` prints the ID, then waits for the page. If the page fails to load, it
   still prints the ID, writes `Error: ...` to stderr, and exits 1. Close the
   pane or `nav` it again.

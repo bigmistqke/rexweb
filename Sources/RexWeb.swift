@@ -1709,10 +1709,10 @@ final class App: NSObject, NSApplicationDelegate {
         pane = panels.values.filter { session.isEmpty || $0.session == session }.max { $0.lastActive < $1.lastActive }
       }
       guard let pane else { return reply(404, ["error": "no browser pane to add a tab to"]) }
-      let focus = input["focus"] as? Bool == true
+      let open = TabOpen(input: input, paneHasTabs: !pane.tabs.isEmpty)
       let url = input["url"] as? String ?? ""
-      let t = pane.addTab(url, select: focus || pane.tabs.isEmpty)
-      if focus {
+      let t = pane.addTab(url, select: open.selects)
+      if open.takesKeyboard {
         pane.focusURLWhenShown = url.isEmpty
         self.focus(pane)
       }

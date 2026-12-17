@@ -129,7 +129,7 @@ previous browser.
 ## Drive it from scripts and agents
 
 ```sh
-$ id=$(rexweb open --focus=false localhost:3000)
+$ id=$(rexweb open localhost:3000)
 $ rexweb snapshot -b "$id"
 Launch list
 http://localhost:3000/

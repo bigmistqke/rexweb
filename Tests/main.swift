@@ -15,6 +15,7 @@ linkRouteTests()
 stackingTests()
 paneLayoutTests()
 stripGeometryTests()
+tabOpenTests()
 
 if failures > 0 {
   print("\(failures) failed")

@@ -67,7 +67,8 @@ one that is open already.
 URL can be a full URL, a host such as example.com, a port such as 3000 for
 localhost:3000, or words to search for. Without URL, the pane opens with the
 address bar focused. By default the new pane goes to the right of the current
-pane and takes focus.
+pane. The page shows in front, and the keyboard stays where it is unless you
+pass --focus.
 
 With "open": "tab" in ~/.rexweb/config.json, the page opens as a tab in the
 browser pane used last in the session, and a new pane opens only when the
@@ -81,7 +82,7 @@ Examples:
   rexweb open localhost:3000
   rexweb open https://developers.cloudflare.com --split=below --ratio 40
   rexweb open --tab github.com
-  rexweb open docs.rs --focus=false
+  rexweb open docs.rs --focus
   rexweb open --into 3f9a2c localhost:5173
 
 Usage:
@@ -95,7 +96,8 @@ Options:
       --tab              open the pane in a new Rex tab instead of a split
       --pane             open a new pane, even with "open": "tab"
       --into PANE        open as a tab in browser pane PANE (an ID, ID suffix, or title)
-      --focus=BOOL       focus the new pane (default true)
+      --focus            give the page the keyboard (--focus=false is the default)
+      --background       open the tab behind the one in front, and leave the keyboard where it is
       --no-wait          print the ID without waiting for the page to load
       --json             output the result as JSON: {id, pane, session, url, title, loading, active, visible, error}
 EOF
@@ -455,7 +457,7 @@ case "$cmd" in
 
   open|new)
     cmd=open
-    url="" split="right" ratio="" anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}" tab=0 focus=true wait=1
+    url="" split="right" ratio="" anchor="${REX_BLOCK:-}" session="${REX_SESSION:-}" tab=0 focus=false background=false wait=1
     mode="$(jq -r '.open // "pane"' "$cfg" 2>/dev/null || echo pane)" into=""
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -472,6 +474,7 @@ case "$cmd" in
         --focus) if [ "${2:-}" = true ] || [ "${2:-}" = false ]; then focus="$2"; shift 2; else focus=true; shift; fi ;;
         --focus=*) focus="${1#*=}"; shift ;;
         --no-focus) focus=false; shift ;;
+        --background) background=true; focus=false; shift ;;
         --no-wait) wait=0; shift ;;
         --json) json=1; shift ;;
         -h|--help) help_cmd open; exit 0 ;;
@@ -489,8 +492,8 @@ case "$cmd" in
       s="$session"
       [ -n "$s" ] || [ -z "${REX_BLOCK:-}" ] || s="$(rex whoami --json 2>/dev/null | jq -r '.session_id // empty')"
       out="$(curl -s -m 5 -w '\n%{http_code}' -X POST "http://127.0.0.1:$port/tab" -H 'content-type: application/json' \
-        -H "x-rexweb-token: $(token)" -d "$(jq -nc --arg id "$into" --arg s "$s" --arg u "$url" --argjson f "$focus" \
-        '{id:$id, session:$s, url:$u, focus:$f}')")" || out=$'{}\n000'
+        -H "x-rexweb-token: $(token)" -d "$(jq -nc --arg id "$into" --arg s "$s" --arg u "$url" --argjson f "$focus" --argjson b "$background" \
+        '{id:$id, session:$s, url:$u, focus:$f, background:$b}')")" || out=$'{}\n000'
       code="${out##*$'\n'}"; out="${out%$'\n'*}"
       if [ "$code" = 200 ]; then id="$(jq -r .id <<<"$out")"
       elif [ -n "$into" ] || [ "$code" != 404 ]; then die "$(jq -r '.error // "RexWeb didn'"'"'t answer"' <<<"$out" 2>/dev/null)"
