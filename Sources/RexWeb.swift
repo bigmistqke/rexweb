@@ -990,16 +990,21 @@ enum ChromeCookies {
     return newest.0
   }
 
+  /// Reads "Chrome Safe Storage" in RexWeb's own process, so the Keychain's "Always Allow" goes to RexWeb.app and not to a shared tool such as /usr/bin/security.
   static func key() throws -> Data {
-    let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
-    p.arguments = ["find-generic-password", "-a", "Chrome", "-s", "Chrome Safe Storage", "-w"]
-    let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
-    try p.run(); p.waitUntilExit()
-    let secret = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-    guard p.terminationStatus == 0, !secret.isEmpty else {
-      throw NSError(domain: "rexweb", code: 2, userInfo: [NSLocalizedDescriptionKey: "couldn't read Chrome Safe Storage from the Keychain"])
+    let query: [String: Any] = [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "Chrome Safe Storage",
+      kSecAttrAccount as String: "Chrome",
+      kSecReturnData as String: true,
+      kSecMatchLimit as String: kSecMatchLimitOne,
+    ]
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    guard status == errSecSuccess, let data = item as? Data,
+          case let secret = String(decoding: data, as: UTF8.self), !secret.isEmpty else {
+      let why = SecCopyErrorMessageString(status, nil) as String? ?? "status \(status)"
+      throw NSError(domain: "rexweb", code: 2, userInfo: [NSLocalizedDescriptionKey: "couldn't read Chrome Safe Storage from the Keychain: \(why)"])
     }
     var derived = Data(count: 16)
     let salt = Array("saltysalt".utf8)
