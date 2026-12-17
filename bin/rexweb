@@ -297,7 +297,7 @@ Commands:
 
 Examples:
   rexweb cookies import --domain example.com --domain idp.example.com
-  rexweb cookies import --reload
+  rexweb cookies import --domain github.com --reload
   rexweb cookies set cookies.json
 
 Usage:
@@ -305,7 +305,7 @@ Usage:
   rexweb cookies set FILE
 
 Options:
-      --domain DOMAIN   import only cookies for DOMAIN and its subdomains (repeatable; default all)
+      --domain DOMAIN   import the cookies for DOMAIN and its subdomains (repeatable; at least one)
       --profile NAME    read Chrome profile NAME, such as "Profile 1" (default the most recently used)
       --reload          reload every browser pane afterward
 EOF
@@ -660,6 +660,7 @@ case "$cmd" in
             *) die "unknown argument: $1" ;;
           esac
         done
+        [ ${#domains[@]} -gt 0 ] || die "name the sites to import with --domain, such as --domain github.com"
         ensure_app
         body="$(jq -nc --arg p "$profile" --argjson r "$reload" '{profile:(if $p == "" then null else $p end), reload:$r, domains:$ARGS.positional}' \
           --args ${domains[@]+"${domains[@]}"})"

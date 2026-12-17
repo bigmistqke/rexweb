@@ -1874,7 +1874,8 @@ final class App: NSObject, NSApplicationDelegate {
       }
       return
     case "/cookies/import":
-      let domains = input["domains"] as? [String] ?? []
+      let domains = (input["domains"] as? [String] ?? []).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+      if let problem = CookieImport.problem(domains: domains) { return fail(problem) }
       let profile = input["profile"] as? String
       Rex.queue.async {
         do {

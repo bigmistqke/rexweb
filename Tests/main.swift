@@ -20,6 +20,7 @@ rexEventTests()
 paneMatchTests()
 paneIdentityTests()
 tabActionsTests()
+cookieImportTests()
 
 if failures > 0 {
   print("\(failures) failed")
