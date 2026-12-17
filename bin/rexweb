@@ -26,6 +26,7 @@ Browse:
   back        Go back
   forward     Go forward
   reload      Reload the page
+  restart     Restart a tab in a new web process, at the same page
   info        Print the page's URL, title, and load state
 
 Automation:
@@ -134,13 +135,14 @@ Options:
       --json  output tabs as JSON
 EOF
     ;;
-    focus|close|back|forward|reload|info) cat <<EOF
+    focus|close|back|forward|reload|restart|info) cat <<EOF
 $(case "$1" in
   focus) echo "Bring a tab to the front of its pane, and give the pane the keyboard." ;;
   close) echo "Close a tab, and with a pane's last tab the Rex pane that holds it." ;;
   back) echo "Go back in a browser pane's history and wait for the page to load." ;;
   forward) echo "Go forward in a browser pane's history and wait for the page to load." ;;
   reload) echo "Reload a browser pane's page and wait for it to load." ;;
+  restart) echo "Restart a tab hard: a new web view in a web process of its own, at the same page, for a page that hangs. The tab keeps its ID. Waits for the page to load." ;;
   info) echo "Print a browser pane's URL, title, and whether it's loading." ;;
 esac)
 
@@ -516,7 +518,7 @@ case "$cmd" in
     target_id="$(jq -nc --arg id "$id" '{id:$id}')"
     registered=0
     for _ in $(seq 1 100); do
-      if info="$(raw /info "$target_id")" && jq -e --arg id "$id" '.id == $id' >/dev/null 2>&1 <<<"$info"; then registered=1; break; fi
+      if info="$(raw /info "$target_id")" && jq -e --arg id "$id" '.pane == $id' >/dev/null 2>&1 <<<"$info"; then registered=1; break; fi
       sleep 0.1
     done
     if [ "$registered" = 0 ]; then
@@ -553,7 +555,7 @@ case "$cmd" in
     if [ "$json" = 1 ]; then jq . <<<"$out"; else jq -c '.panels[]' <<<"$out" | while read -r p; do pane_line <<<"$p"; done; fi
     ;;
 
-  info|focus|back|forward|reload)
+  info|focus|back|forward|reload|restart)
     parse "$@"
     api "/$cmd" "$(target)" 60 | print_info
     ;;

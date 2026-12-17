@@ -377,6 +377,23 @@ final class Panel: NSObject, NSTextFieldDelegate {
     closeTab(t)
   }
 
+  /// Restarts a tab hard: a new web view, with a web content process of its own, at the page the
+  /// old one showed, for a page that hangs or a process that went bad. The old view and its
+  /// process go. The tab keeps its ID and its place among the tabs.
+  @discardableResult
+  func restart(_ t: Tab) -> Tab {
+    guard let i = tabs.firstIndex(where: { $0 === t }) else { return t }
+    let url = t.address
+    let fresh = Tab(id: t.id, panel: self)
+    tabs[i] = fresh
+    content.addSubview(fresh.web, positioned: .below, relativeTo: t.web)
+    if !url.isEmpty { fresh.load(url) }
+    if t === active { select(fresh) }
+    t.close()
+    tabsChanged()
+    return fresh
+  }
+
   func move(_ t: Tab, to index: Int) {
     guard let i = tabs.firstIndex(where: { $0 === t }) else { return }
     tabs.remove(at: i)
@@ -1929,6 +1946,7 @@ final class App: NSObject, NSApplicationDelegate {
     case "/back": t.web.goBack(); t.waitForLoad { _ in ok(t.info()) }
     case "/forward": t.web.goForward(); t.waitForLoad { _ in ok(t.info()) }
     case "/reload": t.web.reload(); t.waitForLoad { _ in ok(t.info()) }
+    case "/restart": let fresh = t.panel.restart(t); fresh.waitForLoad { _ in ok(fresh.info()) }
     case "/focus": t.panel.select(t); focus(t.panel); ok(t.info())
     case "/eval":
       let code = input["js"] as? String ?? ""
