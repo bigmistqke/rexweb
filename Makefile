@@ -16,7 +16,7 @@ $(APP): $(wildcard Sources/*.swift) Info.plist bin/rexweb-pane bin/rexweb AGENTS
 
 test:
 	mkdir -p build
-	swiftc -swift-version 5 -target $(ARCH)-apple-macos14 Sources/LinkRoute.swift Sources/Stacking.swift Sources/PaneLayout.swift Tests/*.swift -o build/tests
+	swiftc -swift-version 5 -target $(ARCH)-apple-macos14 Sources/LinkRoute.swift Sources/Stacking.swift Sources/PaneLayout.swift Sources/StripGeometry.swift Tests/*.swift -o build/tests
 	build/tests
 
 install: build

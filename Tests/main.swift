@@ -14,6 +14,7 @@ func expect<T: Equatable>(_ actual: T, _ wanted: T, _ name: String) {
 linkRouteTests()
 stackingTests()
 paneLayoutTests()
+stripGeometryTests()
 
 if failures > 0 {
   print("\(failures) failed")

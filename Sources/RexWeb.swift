@@ -394,9 +394,8 @@ final class Panel: NSObject, NSTextFieldDelegate {
   func layout() {
     guard let root = window.contentView else { return }
     let b = root.bounds
-    let s = tabs.count > 1 ? Panel.stripHeight : 0
+    let s = Panel.stripHeight
     let h = Panel.barHeight
-    strip.isHidden = s == 0
     strip.frame = NSRect(x: 0, y: b.height - s, width: b.width, height: s)
     bar.frame = NSRect(x: 0, y: b.height - s - h, width: b.width, height: h)
     backButton.frame = NSRect(x: 6, y: 4, width: 24, height: 22)
@@ -624,8 +623,18 @@ final class Tab: NSObject, WKNavigationDelegate, WKUIDelegate {
 
 /// The row of tabs above the bar, shown while a pane has more than one.
 final class TabStrip: NSView {
-  weak var panel: Panel?
+  weak var panel: Panel? { didSet { plus.panel = panel } }
   var items: [TabItem] = []
+  let plus = PlusButton()
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    addSubview(plus)
+  }
+
+  required init?(coder: NSCoder) { fatalError() }
+
+  var geometry: StripGeometry { StripGeometry(count: items.count, width: bounds.width, height: bounds.height) }
 
   override var isFlipped: Bool { true }
 
@@ -650,17 +659,47 @@ final class TabStrip: NSView {
   }
 
   func layoutTabs() {
-    guard !items.isEmpty else { return }
-    let pad: CGFloat = 4
-    let w = min(200, (bounds.width - pad * 2) / CGFloat(items.count))
-    for (i, v) in items.enumerated() where !v.dragging {
-      v.frame = NSRect(x: pad + CGFloat(i) * w, y: 3, width: w - 1, height: bounds.height - 3)
-    }
+    let g = geometry
+    for (v, r) in zip(items, g.tabs) where !v.dragging { v.frame = r }
+    plus.frame = g.plus
+  }
+}
+
+/// The strip's [+]: opens a new tab, as Cmd-T does.
+final class PlusButton: NSView {
+  weak var panel: Panel?
+  var hovering = false
+  var area: NSTrackingArea?
+
+  override var isFlipped: Bool { true }
+
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    if let area { removeTrackingArea(area) }
+    area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+    addTrackingArea(area!)
   }
 
-  func slot(at x: CGFloat) -> Int {
-    let w = min(200, (bounds.width - 8) / CGFloat(max(1, items.count)))
-    return Int(((x - 4) / w).rounded(.down))
+  override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+  override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
+  override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+
+  override func draw(_ dirtyRect: NSRect) {
+    if hovering {
+      NSColor.windowBackgroundColor.withAlphaComponent(0.5).setFill()
+      NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+    }
+    guard let img = NSImage(systemSymbolName: "plus", accessibilityDescription: "New tab") else { return }
+    let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .medium)
+      .applying(.init(paletteColors: [hovering ? .labelColor : .secondaryLabelColor]))
+    let side: CGFloat = 12
+    img.withSymbolConfiguration(cfg)?.draw(in: NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side))
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard let panel, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+    panel.addTab("", select: true)
+    panel.focusURL()
   }
 }
 
@@ -745,7 +784,7 @@ final class TabItem: NSView {
     if !dragging && abs(dx) < 4 { return }
     dragging = true
     frame.origin.x = max(0, min(strip.bounds.width - frame.width, originX + dx))
-    let target = max(0, min(strip.items.count - 1, strip.slot(at: frame.midX)))
+    let target = strip.geometry.slot(at: frame.midX)
     if let i = tab.panel.tabs.firstIndex(where: { $0 === tab }), i != target {
       tab.panel.move(tab, to: target)
     }
