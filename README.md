@@ -236,7 +236,7 @@ the pane headers. Floating panes and full screen work too.
 | Key | Meaning |
 | --- | --- |
 | `search_url` | Search address. Use `%s` for the query. |
-| `open` | `"pane"` (default) or `"tab"`: whether `rexweb open` makes a new pane or a tab in an open one. |
+| `open` | `"tab"` (default) or `"pane"`: whether `rexweb open` and a clicked link make a tab in the pane used last (a new pane only when there is none), or always a new pane. |
 | `links` | `"split"` (default) or `"tab"`: where a new pane for a clicked link goes, a split or a new Rex tab. |
 | `fallback_browser` | Bundle ID of the browser for other links, such as `com.apple.Safari`. |
 | `rex_bin` | Path of the `rex` command. `install.sh` sets it. |

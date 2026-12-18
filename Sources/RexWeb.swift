@@ -13,7 +13,7 @@ struct Config {
   var searchURL = "https://www.google.com/search?q=%s"
   var fallbackBrowser = ""
   var linkTarget = "split"
-  var openMode = "pane"
+  var openMode = "tab"
   var rexBin = ""
   var configError: String?
 
