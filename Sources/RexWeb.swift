@@ -1199,15 +1199,20 @@ final class Tracker {
 
   /// Rex's layer-0 windows, front to back: `rex` holds its main windows, `popovers` the rest
   /// (session switcher, activity list, find bar, ...). `order` is every on-screen window number.
-  static func rexWindows() -> (rex: [RexWindow], popovers: [RexWindow], order: [Int]) {
+  static func rexWindows() -> (rex: [RexWindow], popovers: [RexWindow], order: [Int], others: [RexWindow]) {
     let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
     var all: [RexWindow] = []
     var order: [Int] = []
+    var others: [RexWindow] = []
     for w in list {
       guard let n = w[kCGWindowNumber as String] as? Int else { continue }
       order.append(n)
       let owner = w[kCGWindowOwnerName as String] as? String ?? ""
       let layer = w[kCGWindowLayer as String] as? Int ?? 0
+      if layer == 0, owner != "RexWeb", owner != "Rex", !owner.hasPrefix("Rex "),
+         let bd = w[kCGWindowBounds as String] as? NSDictionary, let r = CGRect(dictionaryRepresentation: bd) {
+        others.append(RexWindow(number: n, name: owner, bounds: r))
+      }
       guard layer == 0, owner == "Rex" || owner.hasPrefix("Rex ") else { continue }
       guard let bd = w[kCGWindowBounds as String] as? NSDictionary,
             let r = CGRect(dictionaryRepresentation: bd) else { continue }
@@ -1221,7 +1226,7 @@ final class Tracker {
       w.name.isEmpty ? !named && !big[(i + 1)...].contains { $0.bounds.contains(w.bounds) } : true
     }.map(\.element)
     let main = Set(rex.map(\.number))
-    return (rex, all.filter { !main.contains($0.number) }, order)
+    return (rex, all.filter { !main.contains($0.number) }, order, others)
   }
 
   static func placement(of id: String, in view: [String: Any]) -> (rect: CGRect, floating: Bool, window: [String: Any])? {
@@ -1264,7 +1269,7 @@ final class Tracker {
   func tick() {
     let panels = App.shared.panels.values
     if panels.isEmpty { return }
-    let (rexWins, popovers, order) = Tracker.rexWindows()
+    let (rexWins, popovers, order, others) = Tracker.rexWindows()
     let popoverNumbers = Set(popovers.map(\.number))
     let rexActive = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.hasPrefix("com.superlogical.rex") == true
     let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
@@ -1297,7 +1302,9 @@ final class Tracker {
       if ns != p.lastFrame { p.window.setFrame(ns, display: true); p.lastFrame = ns }
 
       let front: FrontApp = rexActive ? .rex : NSApp.isActive ? .rexWeb : .other
-      let level: NSWindow.Level = Stacking.floats(rexWindow: rw.number, rexWindows: rexWins.map(\.number), order: order, frontApp: front) ? .floating : .normal
+      let paneRect = CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+      let covering = Set(others.filter { $0.bounds.intersects(paneRect) }.map(\.number))
+      let level: NSWindow.Level = Stacking.floats(rexWindow: rw.number, rexWindows: rexWins.map(\.number), order: order, frontApp: front, covering: covering) ? .floating : .normal
       if p.window.level != level { p.window.level = level }
 
       let mine = p.window.windowNumber

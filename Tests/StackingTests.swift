@@ -30,4 +30,14 @@ func stackingTests() {
     false,
     "a Rex window that's no longer on screen doesn't float its pane"
   )
+  expect(
+    Stacking.floats(rexWindow: 5, rexWindows: rexWindows, order: [8, 5, 2], frontApp: .rex, covering: [8]),
+    false,
+    "another app's window over the pane, such as a menu bar popover that doesn't activate its app, keeps it at the normal level"
+  )
+  expect(
+    Stacking.floats(rexWindow: 5, rexWindows: rexWindows, order: [7, 5, 3, 2], frontApp: .rex, covering: [2]),
+    true,
+    "a window behind the Rex window doesn't stop the pane floating"
+  )
 }
